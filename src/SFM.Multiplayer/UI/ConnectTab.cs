@@ -1,0 +1,386 @@
+using System;
+using System.Linq;
+using ExposureUnnoticed2.Object3D.Player.Scripts;
+using ExposureUnnoticed2.Scripts.InGame;
+using SFM.Multiplayer.Core;
+using SFM.Multiplayer.Networking;
+using UnityEngine;
+using UnityEngine.UI;
+using UniverseLib.UI;
+using UniverseLib.UI.Models;
+using Color = UnityEngine.Color;
+
+namespace SFM.Multiplayer.UI;
+
+public class ConnectTab
+{
+	public GameObject Root { get; }
+
+#if DEBUG
+	private string _playerNameInput = $"Manaka {DateTimeOffset.UtcNow.ToUnixTimeSeconds() % 100}";
+	private string _targetInput = "localhost:7777";
+	private bool _useSteam = false;
+#else
+	private string _playerNameInput = "Manaka";
+	private string _targetInput = "";
+	private bool _useSteam = true;
+#endif
+	private string _portInput = "7777";
+
+	private bool IsInGame => PlayerController.Instance != null && InGameManager.Instance?.CurrentStageController != null;
+
+	// UI References
+	private InputFieldRef _nameInput = null!;
+	private GameObject _inGameWarningBox = null!;
+
+	// Transport Mode
+	private ButtonRef _steamModeBtn = null!;
+	private ButtonRef _directIpModeBtn = null!;
+
+	// Disconnected View Controls
+	private GameObject _disconnectedView = null!;
+	private GameObject _steamHostRow = null!;
+	private GameObject _directIpHostRow = null!;
+	private ButtonRef _hostSteamBtn = null!;
+	private InputFieldRef _portInputField = null!;
+	private ButtonRef _hostDirectBtn = null!;
+	private Text _targetTypeLabel = null!;
+	private InputFieldRef _targetInputField = null!;
+	private ButtonRef _joinBtn = null!;
+
+	// Connected View Controls
+	private GameObject _connectedView = null!;
+	private Text _statusLabel = null!;
+	private Text _peerIdLabel = null!;
+	private Text _stageLabel = null!;
+	private Text _peersHeaderLabel = null!;
+	private GameObject _peersListContent = null!;
+	private ButtonRef _disconnectBtn = null!;
+
+	private float _updateTimer;
+	private bool? _lastInGame;
+	private string _lastPeersSummary = "";
+
+	public ConnectTab(GameObject parent)
+	{
+		Root = UIFactory.CreateVerticalGroup(parent, "ConnectTab", true, true, true, true, 8, new Vector4(10, 10, 10, 10), UIHelpers.PanelBgColor);
+		UIFactory.SetLayoutElement(Root, flexibleWidth: 9999, flexibleHeight: 9999);
+
+		// Shared Header: Player Name
+		var nameRow = UIFactory.CreateHorizontalGroup(Root, "NameRow", false, false, true, true, 8, new Vector4(8, 4, 8, 4), UIHelpers.HeaderBgColor);
+		UIFactory.SetLayoutElement(nameRow, minHeight: 34, flexibleWidth: 9999);
+
+		var nameLabel = UIFactory.CreateLabel(nameRow, "NameLabel", "<b>Name:</b>", TextAnchor.MiddleLeft, Color.white, true, 13);
+		UIFactory.SetLayoutElement(nameLabel.gameObject, minWidth: 50, flexibleWidth: 0);
+
+		_nameInput = UIFactory.CreateInputField(nameRow, "PlayerNameInput", "Player Name");
+		UIFactory.SetLayoutElement(_nameInput.Component.gameObject, minWidth: 160, minHeight: 28, flexibleWidth: 1);
+		_nameInput.Text = _playerNameInput;
+		_nameInput.OnValueChanged += (val) =>
+		{
+			_playerNameInput = val ?? "";
+			try
+			{
+				NetworkManager.SetName(_playerNameInput);
+			}
+			catch (Exception ex)
+			{
+				Plugin.Log.LogError($"[ConnectTab] Failed to set player name: {ex}");
+			}
+		};
+
+		// In-Game Warning Banner
+		_inGameWarningBox = UIFactory.CreateVerticalGroup(Root, "InGameWarningBox", true, true, true, true, 4, new Vector4(8, 6, 8, 6), new Color(0.28f, 0.22f, 0.08f, 0.92f));
+		UIFactory.SetLayoutElement(_inGameWarningBox, minHeight: 46, flexibleWidth: 9999);
+
+		var warnLabel = UIFactory.CreateLabel(_inGameWarningBox, "WarnLabel",
+			"<color=#F3CC4D><b>Session setup unavailable in Main Menu.</b>\nPlease load or start a game save first.</color>",
+			TextAnchor.MiddleCenter, Color.white, true, 12);
+		UIFactory.SetLayoutElement(warnLabel.gameObject, flexibleWidth: 9999, flexibleHeight: 9999);
+
+		// Disconnected View
+		ConstructDisconnectedView();
+
+		// Connected View
+		ConstructConnectedView();
+
+		// Apply initial state
+		SetTransportMode(_useSteam);
+		Refresh();
+	}
+
+	private void ConstructDisconnectedView()
+	{
+		_disconnectedView = UIFactory.CreateVerticalGroup(Root, "DisconnectedView", true, true, true, true, 8, new Vector4(0, 0, 0, 0), Color.clear);
+		UIFactory.SetLayoutElement(_disconnectedView, flexibleWidth: 9999, flexibleHeight: 9999);
+
+		// Transport Mode Section
+		var modeHeader = UIFactory.CreateLabel(_disconnectedView, "TransportHeader", "<b>Transport Mode:</b>", TextAnchor.MiddleLeft, Color.white, true, 13);
+		UIFactory.SetLayoutElement(modeHeader.gameObject, minHeight: 20, flexibleWidth: 9999);
+
+		var modeBar = UIFactory.CreateHorizontalGroup(_disconnectedView, "TransportModeBar", false, false, true, true, 6, new Vector4(0, 0, 0, 0), Color.clear);
+		UIFactory.SetLayoutElement(modeBar, minHeight: 30, flexibleWidth: 9999);
+
+		_steamModeBtn = UIFactory.CreateButton(modeBar, "SteamModeBtn", "Steamworks P2P", _useSteam ? UIHelpers.ButtonHighlightColor : UIHelpers.ButtonNormalColor);
+		UIFactory.SetLayoutElement(_steamModeBtn.Component.gameObject, minHeight: 28, flexibleWidth: 1);
+		_steamModeBtn.OnClick += () => SetTransportMode(true);
+
+		_directIpModeBtn = UIFactory.CreateButton(modeBar, "DirectIpModeBtn", "Direct IP", !_useSteam ? UIHelpers.ButtonHighlightColor : UIHelpers.ButtonNormalColor);
+		UIFactory.SetLayoutElement(_directIpModeBtn.Component.gameObject, minHeight: 28, flexibleWidth: 1);
+		_directIpModeBtn.OnClick += () => SetTransportMode(false);
+
+		// Host Game Section
+		var hostHeader = UIFactory.CreateLabel(_disconnectedView, "HostHeader", "<b>Host Game:</b>", TextAnchor.MiddleLeft, Color.white, true, 13);
+		UIFactory.SetLayoutElement(hostHeader.gameObject, minHeight: 20, flexibleWidth: 9999);
+
+		// Steam Host Row
+		_steamHostRow = UIFactory.CreateHorizontalGroup(_disconnectedView, "SteamHostRow", false, false, true, true, 4, new Vector4(0, 0, 0, 0), Color.clear);
+		UIFactory.SetLayoutElement(_steamHostRow, minHeight: 32, flexibleWidth: 9999);
+
+		_hostSteamBtn = UIFactory.CreateButton(_steamHostRow, "HostSteamBtn", "Host Steam Session (AppID 480)", UIHelpers.ButtonNormalColor);
+		UIFactory.SetLayoutElement(_hostSteamBtn.Component.gameObject, minHeight: 30, flexibleWidth: 9999);
+		_hostSteamBtn.OnClick += OnHostSteamClicked;
+
+		// Direct IP Host Row
+		_directIpHostRow = UIFactory.CreateHorizontalGroup(_disconnectedView, "DirectIpHostRow", false, false, true, true, 6, new Vector4(0, 0, 0, 0), Color.clear);
+		UIFactory.SetLayoutElement(_directIpHostRow, minHeight: 32, flexibleWidth: 9999);
+
+		var portLabel = UIFactory.CreateLabel(_directIpHostRow, "PortLabel", "Port:", TextAnchor.MiddleLeft, Color.white, true, 12);
+		UIFactory.SetLayoutElement(portLabel.gameObject, minWidth: 35, flexibleWidth: 0);
+
+		_portInputField = UIFactory.CreateInputField(_directIpHostRow, "PortInput", "7777");
+		UIFactory.SetLayoutElement(_portInputField.Component.gameObject, minWidth: 70, minHeight: 28, flexibleWidth: 0);
+		_portInputField.Text = _portInput;
+		_portInputField.OnValueChanged += (val) => _portInput = val ?? "7777";
+
+		_hostDirectBtn = UIFactory.CreateButton(_directIpHostRow, "HostDirectBtn", "Host Direct IP", UIHelpers.ButtonNormalColor);
+		UIFactory.SetLayoutElement(_hostDirectBtn.Component.gameObject, minHeight: 30, flexibleWidth: 1);
+		_hostDirectBtn.OnClick += OnHostDirectClicked;
+
+		// Join Game Section
+		var joinHeader = UIFactory.CreateLabel(_disconnectedView, "JoinHeader", "<b>Join Game:</b>", TextAnchor.MiddleLeft, Color.white, true, 13);
+		UIFactory.SetLayoutElement(joinHeader.gameObject, minHeight: 20, flexibleWidth: 9999);
+
+		var joinRow = UIFactory.CreateHorizontalGroup(_disconnectedView, "JoinRow", false, false, true, true, 6, new Vector4(0, 0, 0, 0), Color.clear);
+		UIFactory.SetLayoutElement(joinRow, minHeight: 32, flexibleWidth: 9999);
+
+		_targetTypeLabel = UIFactory.CreateLabel(joinRow, "TargetLabel", _useSteam ? "SteamID:" : "IP:Port:", TextAnchor.MiddleLeft, Color.white, true, 12);
+		UIFactory.SetLayoutElement(_targetTypeLabel.gameObject, minWidth: 65, flexibleWidth: 0);
+
+		_targetInputField = UIFactory.CreateInputField(joinRow, "TargetInput", _useSteam ? "Enter SteamID..." : "localhost:7777");
+		UIFactory.SetLayoutElement(_targetInputField.Component.gameObject, minHeight: 28, flexibleWidth: 1);
+		_targetInputField.Text = _targetInput;
+		_targetInputField.OnValueChanged += (val) => _targetInput = val ?? "";
+
+		_joinBtn = UIFactory.CreateButton(_disconnectedView, "JoinBtn", "Connect to Host", UIHelpers.ButtonHighlightColor);
+		UIFactory.SetLayoutElement(_joinBtn.Component.gameObject, minHeight: 32, flexibleWidth: 9999);
+		_joinBtn.OnClick += OnJoinClicked;
+	}
+
+	private void ConstructConnectedView()
+	{
+		_connectedView = UIFactory.CreateVerticalGroup(Root, "ConnectedView", true, true, true, true, 8, new Vector4(0, 0, 0, 0), Color.clear);
+		UIFactory.SetLayoutElement(_connectedView, flexibleWidth: 9999, flexibleHeight: 9999);
+
+		var statusBox = UIFactory.CreateVerticalGroup(_connectedView, "StatusBox", true, true, true, true, 4, new Vector4(8, 6, 8, 6), UIHelpers.HeaderBgColor);
+		UIFactory.SetLayoutElement(statusBox, minHeight: 80, flexibleWidth: 9999);
+
+		_statusLabel = UIFactory.CreateLabel(statusBox, "StatusLabel", "<b>Status:</b> -", TextAnchor.MiddleLeft, Color.white, true, 13);
+		UIFactory.SetLayoutElement(_statusLabel.gameObject, minHeight: 22, flexibleWidth: 9999);
+
+		_peerIdLabel = UIFactory.CreateLabel(statusBox, "PeerIdLabel", "<b>My Peer ID:</b> -", TextAnchor.MiddleLeft, Color.white, true, 12);
+		UIFactory.SetLayoutElement(_peerIdLabel.gameObject, minHeight: 20, flexibleWidth: 9999);
+
+		_stageLabel = UIFactory.CreateLabel(statusBox, "StageLabel", "<b>My Current Stage:</b> -", TextAnchor.MiddleLeft, Color.white, true, 12);
+		UIFactory.SetLayoutElement(_stageLabel.gameObject, minHeight: 20, flexibleWidth: 9999);
+
+		_peersHeaderLabel = UIFactory.CreateLabel(_connectedView, "PeersHeader", "<b>Connected Players (0):</b>", TextAnchor.MiddleLeft, Color.white, true, 13);
+		UIFactory.SetLayoutElement(_peersHeaderLabel.gameObject, minHeight: 22, flexibleWidth: 9999);
+
+		var scrollObj = UIFactory.CreateScrollView(_connectedView, "PeersScrollView", out _peersListContent, out _, UIHelpers.ElementBgColor);
+		UIFactory.SetLayoutElement(scrollObj, flexibleWidth: 9999, flexibleHeight: 9999);
+
+		_disconnectBtn = UIFactory.CreateButton(_connectedView, "DisconnectBtn", "Disconnect", UIHelpers.DangerRed);
+		UIFactory.SetLayoutElement(_disconnectBtn.Component.gameObject, minHeight: 32, flexibleWidth: 9999);
+		_disconnectBtn.OnClick += OnDisconnectClicked;
+	}
+
+	private void SetTransportMode(bool useSteam)
+	{
+		_useSteam = useSteam;
+
+		UIHelpers.SetButtonState(_steamModeBtn, _useSteam);
+		UIHelpers.SetButtonState(_directIpModeBtn, !_useSteam);
+
+		_steamHostRow.SetActive(_useSteam);
+		_directIpHostRow.SetActive(!_useSteam);
+
+		_targetTypeLabel.text = _useSteam ? "SteamID:" : "IP:Port:";
+		_targetInputField.PlaceholderText.text = _useSteam ? "Enter SteamID..." : "localhost:7777";
+	}
+
+	private void OnHostSteamClicked()
+	{
+		if (!IsInGame)
+		{
+			Plugin.Log.LogWarning("[ConnectTab] Session setup unavailable outside of game.");
+			return;
+		}
+
+		try
+		{
+			MainThreadDispatcher.EnqueueDelayed(() =>
+			{
+				NetworkManager.StartHost(new SteamworksTransport());
+			}, 0.15f);
+		}
+		catch (Exception ex)
+		{
+			Plugin.Log.LogError($"[ConnectTab] Failed to host Steam session: {ex}");
+		}
+	}
+
+	private void OnHostDirectClicked()
+	{
+		if (!IsInGame)
+		{
+			Plugin.Log.LogWarning("[ConnectTab] Session setup unavailable outside of game.");
+			return;
+		}
+
+		int.TryParse(_portInput, out var port);
+		if (port <= 0 || port > 0xffff)
+			port = 7777;
+
+		try
+		{
+			MainThreadDispatcher.EnqueueDelayed(() =>
+			{
+				NetworkManager.StartHost(new LiteNetLibTransport(), port);
+			}, 0.15f);
+		}
+		catch (Exception ex)
+		{
+			Plugin.Log.LogError($"[ConnectTab] Failed to host Direct IP session: {ex}");
+		}
+	}
+
+	private void OnJoinClicked()
+	{
+		if (!IsInGame)
+		{
+			Plugin.Log.LogWarning("[ConnectTab] Cannot connect to host outside of game.");
+			return;
+		}
+
+		var target = _targetInput?.Trim() ?? "";
+		var isSteam = _useSteam;
+
+		try
+		{
+			MainThreadDispatcher.EnqueueDelayed(() =>
+			{
+				if (isSteam)
+				{
+					NetworkManager.Connect(new SteamworksTransport(), target);
+				}
+				else
+				{
+					var parts = target.Split(':');
+					var ip = parts[0];
+					var port = parts.Length > 1 && int.TryParse(parts[1], out var p) ? p : 7777;
+					NetworkManager.Connect(new LiteNetLibTransport(), ip, port);
+				}
+			}, 0.15f);
+		}
+		catch (Exception ex)
+		{
+			Plugin.Log.LogError($"[ConnectTab] Failed to connect: {ex}");
+		}
+	}
+
+	private void OnDisconnectClicked()
+	{
+		try
+		{
+			NetworkManager.Disconnect();
+		}
+		catch (Exception ex)
+		{
+			Plugin.Log.LogError($"[ConnectTab] Error disconnecting: {ex}");
+		}
+	}
+
+	public void Update()
+	{
+		_updateTimer += Time.deltaTime;
+		if (_updateTimer < 0.25f)
+			return;
+		_updateTimer = 0f;
+
+		Refresh();
+	}
+
+	public void Refresh()
+	{
+		bool inGame = IsInGame;
+		if (_inGameWarningBox.activeSelf == inGame)
+			_inGameWarningBox.SetActive(!inGame);
+
+		if (_lastInGame != inGame)
+		{
+			_lastInGame = inGame;
+			_hostSteamBtn.ButtonText.text = inGame ? "Host Steam Session (AppID 480)" : "[In Game Only] Host Steam Session";
+			_hostDirectBtn.ButtonText.text = inGame ? "Host Direct IP" : "[In Game Only]";
+			_joinBtn.ButtonText.text = inGame ? "Connect to Host" : "[In Game Only] Connect to Host";
+			_hostSteamBtn.Component.interactable = inGame;
+			_hostDirectBtn.Component.interactable = inGame;
+			_joinBtn.Component.interactable = inGame;
+		}
+
+		if (_disconnectedView.activeSelf == NetworkManager.IsConnected)
+			_disconnectedView.SetActive(!NetworkManager.IsConnected);
+		if (_connectedView.activeSelf != NetworkManager.IsConnected)
+			_connectedView.SetActive(NetworkManager.IsConnected);
+
+		if (NetworkManager.IsConnected)
+			UpdateConnectedView();
+	}
+
+	private void UpdateConnectedView()
+	{
+		_statusLabel.text = $"<b>Status:</b> {(NetworkManager.IsHost ? "<color=#40DA73>Hosting</color>" : "<color=#40DADA>Connected as Client</color>")}";
+		_peerIdLabel.text = $"<b>My Peer ID:</b> {NetworkManager.LocalPeerId}";
+		_stageLabel.text = $"<b>My Current Stage:</b> {NetworkManager.LocalStage}";
+
+		_peersHeaderLabel.text = $"<b>Connected Players ({NetworkManager.Peers.Count}):</b>";
+
+		string peersSummary = $"{NetworkManager.Peers.Count}:" + (NetworkManager.Peers != null
+			? string.Join(";", NetworkManager.Peers.Select(p => $"{p.Key}_{p.Value.PlayerName}_{p.Value.CurrentStage}"))
+			: "");
+
+		if (peersSummary != _lastPeersSummary)
+		{
+			_lastPeersSummary = peersSummary;
+
+			for (int i = _peersListContent.transform.childCount - 1; i >= 0; i--)
+				UnityEngine.Object.Destroy(_peersListContent.transform.GetChild(i).gameObject);
+
+			if (NetworkManager.Peers != null)
+			{
+				foreach (var (peerId, peer) in NetworkManager.Peers)
+				{
+					if (peer == null)
+						continue;
+
+					var isLocal = peer.IsLocal ? " <color=#64A6FA>(You)</color>" : "";
+					var row = UIFactory.CreateHorizontalGroup(_peersListContent, $"Peer_{peerId}", false, false, true, true, 4, new Vector4(6, 4, 6, 4), UIHelpers.HeaderBgColor);
+					UIFactory.SetLayoutElement(row, minHeight: 26, flexibleWidth: 9999);
+
+					var peerLabel = UIFactory.CreateLabel(row, "PeerInfo", $"• <b>{peer.PlayerName}</b>{isLocal} [{peer.CurrentStage}] (ID: {peerId})", TextAnchor.MiddleLeft, Color.white, true, 12);
+					UIFactory.SetLayoutElement(peerLabel.gameObject, flexibleWidth: 9999);
+				}
+			}
+		}
+	}
+}

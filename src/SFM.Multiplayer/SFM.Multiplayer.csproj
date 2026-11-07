@@ -5,5 +5,19 @@
 		<Description>Play with your friends.</Description>
 
 		<IsPluginWithUI>true</IsPluginWithUI>
+		<CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
 	</PropertyGroup>
+
+	<ItemGroup>
+		<PackageReference Include="Facepunch.Steamworks" Version="2.3.3" GeneratePathProperty="true" />
+		<PackageReference Include="LiteNetLib" Version="2.1.4" />
+	</ItemGroup>
+
+	<ItemGroup Condition="'$(PkgFacepunch_Steamworks)' != ''">
+		<None Include="$(PkgFacepunch_Steamworks)\content\steam_api64.dll">
+			<Link>steam_api64.dll</Link>
+			<CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+			<Visible>false</Visible>
+		</None>
+	</ItemGroup>
 </Project>
