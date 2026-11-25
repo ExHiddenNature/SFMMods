@@ -38,10 +38,7 @@ public static class CommandLine
 			}
 			else if (Args[i].Equals(argName, StringComparison.OrdinalIgnoreCase) && i + 1 < Args.Length)
 			{
-				var next = Args[i + 1];
-				var isNumber = next.Length > 1 && char.IsDigit(next[1]);
-				if (!next.StartsWith("-") || isNumber)
-					value = next;
+				value = Args[i + 1];
 			}
 
 			if (value is not null)

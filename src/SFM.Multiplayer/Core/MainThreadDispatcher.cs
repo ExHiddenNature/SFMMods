@@ -25,7 +25,7 @@ public static class MainThreadDispatcher
 
         lock (DelayedActions)
         {
-            DelayedActions.Add((Time.time + delaySeconds, action));
+            DelayedActions.Add((Time.unscaledTime + delaySeconds, action));
         }
     }
 
@@ -47,7 +47,7 @@ public static class MainThreadDispatcher
         {
             for (int i = DelayedActions.Count - 1; i >= 0; i--)
             {
-                if (Time.time >= DelayedActions[i].executeTime)
+                if (Time.unscaledTime >= DelayedActions[i].executeTime)
                 {
                     var act = DelayedActions[i].action;
                     DelayedActions.RemoveAt(i);

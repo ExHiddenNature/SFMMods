@@ -1,5 +1,4 @@
 using LiteNetLib;
-using SFM.Multiplayer.Core;
 using System;
 using System.Collections.Generic;
 
@@ -46,6 +45,8 @@ public class LiteNetLibTransport : INetworkTransport, INetEventListener
             return true;
         }
 
+        IsHost = false;
+        LocalPeerId = 0;
         Plugin.Log.LogError($"[LiteNetLib] Failed to start host on port {port}");
         return false;
     }
@@ -62,15 +63,36 @@ public class LiteNetLibTransport : INetworkTransport, INetEventListener
             return false;
         }
 
-        IsRunning = true;
         _serverPeer = _netManager.Connect(addressOrSteamId, port, ConnectionKey);
         if (_serverPeer != null)
         {
+            IsRunning = true;
             Plugin.Log.LogInfo($"[LiteNetLib] Connecting to {addressOrSteamId}:{port}...");
             return true;
         }
 
+        _netManager.Stop();
         return false;
+    }
+
+    public void DisconnectPeer(ulong peerId, string reason = "Kicked")
+    {
+        if (!IsHost || !_peerToNetMap.TryGetValue(peerId, out var netPeer))
+            return;
+
+        _peerToNetMap.Remove(peerId);
+        _idToPeerMap.Remove(netPeer.Id);
+        try
+        {
+            _netManager.DisconnectPeer(netPeer);
+        }
+        catch (Exception ex)
+        {
+            Plugin.Log.LogWarning($"[LiteNetLib] Error disconnecting peer {peerId}: {ex.Message}");
+        }
+
+        Plugin.Log.LogInfo($"[LiteNetLib] Disconnected peer {peerId}: {reason}");
+        OnPeerDisconnected?.Invoke(peerId, reason);
     }
 
     public void SendPacket(ulong onlyPeerId, byte[] data, PacketChannel channel)
@@ -144,11 +166,8 @@ public class LiteNetLibTransport : INetworkTransport, INetEventListener
         _idToPeerMap[peer.Id] = peerId;
         _peerToNetMap[peerId] = peer;
 
-        MainThreadDispatcher.Enqueue(() =>
-        {
-            Plugin.Log.LogInfo($"[LiteNetLib] Peer Connected: ID {peerId} (NetId {peer.Id})");
-            OnPeerConnected?.Invoke(peerId);
-        });
+        Plugin.Log.LogInfo($"[LiteNetLib] Peer Connected: ID {peerId} (NetId {peer.Id})");
+        OnPeerConnected?.Invoke(peerId);
     }
 
     void INetEventListener.OnPeerDisconnected(NetPeer peer, DisconnectInfo disconnectInfo)
@@ -160,11 +179,8 @@ public class LiteNetLibTransport : INetworkTransport, INetEventListener
             if (!IsHost)
                 _serverPeer = null;
 
-            MainThreadDispatcher.Enqueue(() =>
-            {
-                Plugin.Log.LogInfo($"[LiteNetLib] Peer Disconnected: ID {peerId}, Reason: {disconnectInfo.Reason}");
-                OnPeerDisconnected?.Invoke(peerId, disconnectInfo.Reason.ToString());
-            });
+            Plugin.Log.LogInfo($"[LiteNetLib] Peer Disconnected: ID {peerId}, Reason: {disconnectInfo.Reason}");
+            OnPeerDisconnected?.Invoke(peerId, disconnectInfo.Reason.ToString());
         }
     }
 
@@ -176,10 +192,7 @@ public class LiteNetLibTransport : INetworkTransport, INetEventListener
         var data = reader.GetRemainingBytes();
         var channel = deliveryMethod == DeliveryMethod.ReliableOrdered ? PacketChannel.Reliable : PacketChannel.Unreliable;
 
-        MainThreadDispatcher.Enqueue(() =>
-        {
-            OnDataReceived?.Invoke(peerId, data, channel);
-        });
+        OnDataReceived?.Invoke(peerId, data, channel);
     }
 
     public void OnNetworkError(System.Net.IPEndPoint endPoint, System.Net.Sockets.SocketError socketError)

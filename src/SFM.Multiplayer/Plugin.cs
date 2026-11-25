@@ -7,6 +7,8 @@ using Il2CppInterop.Runtime.Injection;
 using SFM.Multiplayer.Configuration;
 using SFM.Multiplayer.Core;
 using SFM.Multiplayer.Networking;
+using SFM.Multiplayer.Patches;
+using SFM.Multiplayer.Sync;
 using SFM.Multiplayer.UI;
 using UnityEngine;
 using UniverseLib;
@@ -43,12 +45,15 @@ public class Plugin : BasePlugin
 			Hotkey = parsedKey;
 
 		ClassInjector.RegisterTypeInIl2Cpp<MultiplayerBehaviour>();
+		ClassInjector.RegisterTypeInIl2Cpp<DummyAnimationReceiver>();
+		ClassInjector.RegisterTypeInIl2Cpp<PuppetAvatarController>();
 		AddComponent<MultiplayerBehaviour>();
 
 		NetworkManager.Initialize();
 
 		var harmony = new Harmony("SFM.Multiplayer");
 		harmony.PatchAll();
+		SelfCameraIsolation.Initialize();
 
 		UniverseLibConfig config = new()
 		{
@@ -101,5 +106,6 @@ public class Plugin : BasePlugin
 
 		MainThreadDispatcher.Update();
 		NetworkManager.Update();
+		RemotePlayerManager.Update();
 	}
 }

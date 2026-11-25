@@ -1,5 +1,6 @@
 using ExposureUnnoticed2.Object3D.Player.Scripts;
 using ExposureUnnoticed2.Scripts.InGame;
+using SFM.Multiplayer.Testing;
 using UnityEngine;
 using UnityEngine.UI;
 using UniverseLib.UI;
@@ -49,8 +50,7 @@ public class DebugTab
 				Plugin.Log.LogWarning("[DebugTab] Cannot spawn player outside of game.");
 				return;
 			}
-			// TODO: Implement this, creates a new default player, no custom clothing, body settings, or anything
-			Plugin.Log.LogInfo("[DebugTab] Spawn Player clicked");
+			DummyPlayerManager.SpawnDefaultPlayer();
 		};
 
 		_btnRemoveOldestPlayer = UIFactory.CreateButton(Root, "RemoveOldestPlayer", "Remove Oldest Player", new Color(0.5f, 0.2f, 0.2f));
@@ -62,8 +62,7 @@ public class DebugTab
 				Plugin.Log.LogWarning("[DebugTab] Cannot remove player outside of game.");
 				return;
 			}
-			// TODO: Implement this, remove the oldest fake player we created
-			Plugin.Log.LogInfo("[DebugTab] Remove Oldest Player clicked");
+			DummyPlayerManager.RemoveOldestPlayer();
 		};
 
 		_btnApplyCurrent = UIFactory.CreateButton(Root, "ApplyCurrent", "Apply current to random player", new Color(0.2f, 0.3f, 0.6f));
@@ -75,8 +74,7 @@ public class DebugTab
 				Plugin.Log.LogWarning("[DebugTab] Cannot apply customization outside of game.");
 				return;
 			}
-			// TODO: Implement this, takes our current clothes, body settings, etc the same way the networking system would and applies it to a random dummy player, the same way the networking system would
-			Plugin.Log.LogInfo("[DebugTab] Apply current to random player clicked");
+			DummyPlayerManager.ApplyCurrentToRandomPlayer();
 		};
 
 		_btnDumpCurrent = UIFactory.CreateButton(Root, "DumpCurrent", "Dump your current body, cosplays, etc", new Color(0.2f, 0.3f, 0.6f));
@@ -88,8 +86,7 @@ public class DebugTab
 				Plugin.Log.LogWarning("[DebugTab] Cannot dump customization outside of game.");
 				return;
 			}
-			// TODO: Implement this, simply log to the console
-			Plugin.Log.LogInfo("[DebugTab] Dump current body/cosplay clicked");
+			DummyPlayerManager.DumpCurrent();
 		};
 
 		Refresh();
@@ -97,7 +94,7 @@ public class DebugTab
 
 	public void Update()
 	{
-		_updateTimer += Time.deltaTime;
+		_updateTimer += Time.unscaledDeltaTime;
 		if (_updateTimer < 0.25f)
 			return;
 		_updateTimer = 0f;

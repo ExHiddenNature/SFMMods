@@ -19,6 +19,7 @@ public interface INetworkTransport
     // Host: Broadcasts to everyone (onlyPeerId != 0 only send to this player)
     // Not perfectly optimal but this isn't a competitive game with cheaters, just some fun between friends
     void SendPacket(ulong onlyPeerId, byte[] data, PacketChannel channel);
+    void DisconnectPeer(ulong peerId, string reason = "Kicked");
     void PollEvents();
     void Disconnect();
 }

@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.IO;
 using ExposureUnnoticed2.Master.Stage;
 using SFM.Multiplayer.Attributes;
@@ -10,7 +11,6 @@ public class PacketClientJoinRequest : BasePacket
     public uint Version;
     public string PlayerName = string.Empty;
     public StageType CurrentStage;
-    // TODO: Current position, rotation, customization, toys, etc (Nested packets since we need a "Changed" packet anyways?)
 
     public override void Serialize(BinaryWriter writer)
     {
@@ -30,6 +30,13 @@ public class PacketClientJoinRequest : BasePacket
     }
 }
 
+public struct PeerInfoSnapshot
+{
+    public ulong PeerId;
+    public string PlayerName;
+    public StageType CurrentStage;
+}
+
 [Packet(PacketType.ClientJoinResponse, PacketChannel.Reliable, PacketTarget.Client)]
 public class PacketClientJoinResponse : BasePacket
 {
@@ -37,18 +44,150 @@ public class PacketClientJoinResponse : BasePacket
     public string RejectReason = string.Empty;
     public bool Accepted => RejectReason.Length <= 0;
 
+    public ulong HostPeerId;
+    public string HostPlayerName = string.Empty;
+    public StageType HostStage;
+    public List<PeerInfoSnapshot> ExistingPeers = new();
+
     public override void Serialize(BinaryWriter writer)
     {
         writer.Write(AssignedPeerId);
         writer.Write(RejectReason);
+
+        if (Accepted)
+        {
+            writer.Write(HostPeerId);
+            writer.Write(HostPlayerName);
+            writer.Write((byte)HostStage);
+
+            writer.Write(ExistingPeers.Count);
+            for (int i = 0; i < ExistingPeers.Count; i++)
+            {
+                writer.Write(ExistingPeers[i].PeerId);
+                writer.Write(ExistingPeers[i].PlayerName);
+                writer.Write((byte)ExistingPeers[i].CurrentStage);
+            }
+        }
     }
 
     public static PacketClientJoinResponse Deserialize(BinaryReader reader)
     {
-        return new PacketClientJoinResponse
+        var response = new PacketClientJoinResponse
         {
             AssignedPeerId = reader.ReadUInt64(),
             RejectReason = reader.ReadString(),
+        };
+
+        if (response.Accepted)
+        {
+            response.HostPeerId = reader.ReadUInt64();
+            response.HostPlayerName = reader.ReadString();
+            response.HostStage = (StageType)reader.ReadByte();
+
+            int count = reader.ReadInt32();
+            response.ExistingPeers = new List<PeerInfoSnapshot>(count);
+            for (int i = 0; i < count; i++)
+            {
+                response.ExistingPeers.Add(new PeerInfoSnapshot
+                {
+                    PeerId = reader.ReadUInt64(),
+                    PlayerName = reader.ReadString(),
+                    CurrentStage = (StageType)reader.ReadByte(),
+                });
+            }
+        }
+
+        return response;
+    }
+}
+
+[Packet(PacketType.PeerJoined, PacketChannel.Reliable, PacketTarget.Client)]
+public class PacketPeerJoined : BasePacket
+{
+    public ulong PeerId;
+    public string PlayerName = string.Empty;
+    public StageType CurrentStage;
+
+    public override void Serialize(BinaryWriter writer)
+    {
+        writer.Write(PeerId);
+        writer.Write(PlayerName);
+        writer.Write((byte)CurrentStage);
+    }
+
+    public static PacketPeerJoined Deserialize(BinaryReader reader)
+    {
+        return new PacketPeerJoined
+        {
+            PeerId = reader.ReadUInt64(),
+            PlayerName = reader.ReadString(),
+            CurrentStage = (StageType)reader.ReadByte(),
+        };
+    }
+}
+
+[Packet(PacketType.PeerLeft, PacketChannel.Reliable, PacketTarget.Client)]
+public class PacketPeerLeft : BasePacket
+{
+    public ulong PeerId;
+    public string Reason = string.Empty;
+
+    public override void Serialize(BinaryWriter writer)
+    {
+        writer.Write(PeerId);
+        writer.Write(Reason);
+    }
+
+    public static PacketPeerLeft Deserialize(BinaryReader reader)
+    {
+        return new PacketPeerLeft
+        {
+            PeerId = reader.ReadUInt64(),
+            Reason = reader.ReadString(),
+        };
+    }
+}
+
+[Packet(PacketType.PeerStageChanged, PacketChannel.Reliable, PacketTarget.Both)]
+public class PacketPeerStageChanged : BasePacket, IPlayerPacket
+{
+    public ulong PeerId { get; set; }
+    public StageType Stage;
+
+    public override void Serialize(BinaryWriter writer)
+    {
+        writer.Write(PeerId);
+        writer.Write((byte)Stage);
+    }
+
+    public static PacketPeerStageChanged Deserialize(BinaryReader reader)
+    {
+        return new PacketPeerStageChanged
+        {
+            PeerId = reader.ReadUInt64(),
+            Stage = (StageType)reader.ReadByte(),
+        };
+    }
+}
+
+[Packet(PacketType.PeerNameChanged, PacketChannel.Reliable, PacketTarget.Both)]
+public class PacketPeerNameChanged : BasePacket, IPlayerPacket
+{
+    public ulong PeerId { get; set; }
+    public string PlayerName = string.Empty;
+
+    public override void Serialize(BinaryWriter writer)
+    {
+        writer.Write(PeerId);
+        writer.Write(PlayerName);
+    }
+
+    public static PacketPeerNameChanged Deserialize(BinaryReader reader)
+    {
+        return new PacketPeerNameChanged
+        {
+            PeerId = reader.ReadUInt64(),
+            PlayerName = reader.ReadString(),
         };
     }
 }

@@ -1,4 +1,3 @@
-using SFM.Multiplayer.Core;
 using Steamworks;
 using Steamworks.Data;
 using System;
@@ -164,6 +163,45 @@ public class SteamworksTransport : INetworkTransport
         LocalPeerId = 0;
     }
 
+    public void DisconnectPeer(ulong peerId, string reason = "Kicked")
+    {
+        if (!IsHost || !_peerToConnection.TryGetValue(peerId, out var connection))
+            return;
+
+        _peerToConnection.Remove(peerId);
+        _connectionIdToPeer.Remove(connection.Id);
+        try
+        {
+            connection.Close(false, 0, reason);
+        }
+        catch (Exception ex)
+        {
+            Plugin.Log.LogWarning($"[Steamworks] Error disconnecting peer {peerId}: {ex.Message}");
+        }
+
+        Plugin.Log.LogInfo($"[Steamworks] Disconnected peer {peerId}: {reason}");
+        OnPeerDisconnected?.Invoke(peerId, reason);
+    }
+
+    public static void ShutdownSteamClient()
+    {
+        if (!_steamInitialized)
+            return;
+
+        try
+        {
+            SteamClient.Shutdown();
+        }
+        catch (Exception ex)
+        {
+            Plugin.Log.LogWarning($"[Steamworks] Error shutting down SteamClient: {ex.Message}");
+        }
+        finally
+        {
+            _steamInitialized = false;
+        }
+    }
+
     internal void HandleServerConnecting(Connection connection, ConnectionInfo info)
     {
         connection.Accept();
@@ -176,11 +214,8 @@ public class SteamworksTransport : INetworkTransport
         _connectionIdToPeer[connection.Id] = peerId;
         _peerToConnection[peerId] = connection;
 
-        MainThreadDispatcher.Enqueue(() =>
-        {
-            Plugin.Log.LogInfo($"[Steamworks] Client Connected: SteamID {peerId}");
-            OnPeerConnected?.Invoke(peerId);
-        });
+        Plugin.Log.LogInfo($"[Steamworks] Client Connected: SteamID {peerId}");
+        OnPeerConnected?.Invoke(peerId);
     }
 
     internal void HandleServerDisconnected(Connection connection, ConnectionInfo info)
@@ -190,34 +225,23 @@ public class SteamworksTransport : INetworkTransport
             _connectionIdToPeer.Remove(connection.Id);
             _peerToConnection.Remove(peerId);
 
-            MainThreadDispatcher.Enqueue(() =>
-            {
-                Plugin.Log.LogInfo($"[Steamworks] Client Disconnected: SteamID {peerId}");
-                OnPeerDisconnected?.Invoke(peerId, "Disconnected");
-            });
+            Plugin.Log.LogInfo($"[Steamworks] Client Disconnected: SteamID {peerId}");
+            OnPeerDisconnected?.Invoke(peerId, "Disconnected");
         }
     }
 
     internal void HandleClientConnected(ConnectionInfo info)
     {
         var hostPeerId = info.Identity.SteamId;
-
-        MainThreadDispatcher.Enqueue(() =>
-        {
-            Plugin.Log.LogInfo($"[Steamworks] Connected to Host: SteamID {hostPeerId}");
-            OnPeerConnected?.Invoke(hostPeerId);
-        });
+        Plugin.Log.LogInfo($"[Steamworks] Connected to Host: SteamID {hostPeerId}");
+        OnPeerConnected?.Invoke(hostPeerId);
     }
 
     internal void HandleClientDisconnected(ConnectionInfo info)
     {
         var hostPeerId = info.Identity.SteamId;
-
-        MainThreadDispatcher.Enqueue(() =>
-        {
-            Plugin.Log.LogInfo($"[Steamworks] Disconnected from Host: SteamID {hostPeerId}");
-            OnPeerDisconnected?.Invoke(hostPeerId, "Disconnected from host");
-        });
+        Plugin.Log.LogInfo($"[Steamworks] Disconnected from Host: SteamID {hostPeerId}");
+        OnPeerDisconnected?.Invoke(hostPeerId, "Disconnected from host");
     }
 
     internal void HandleMessageReceived(ulong peerId, IntPtr dataPtr, int size, PacketChannel channel)
@@ -227,10 +251,7 @@ public class SteamworksTransport : INetworkTransport
         var buffer = new byte[size];
         Marshal.Copy(dataPtr, buffer, 0, size);
 
-        MainThreadDispatcher.Enqueue(() =>
-        {
-            OnDataReceived?.Invoke(peerId, buffer, channel);
-        });
+        OnDataReceived?.Invoke(peerId, buffer, channel);
     }
 }
 

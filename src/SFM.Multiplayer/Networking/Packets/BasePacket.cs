@@ -29,8 +29,14 @@ public abstract class BasePacket
             return;
         }
 
-        if (this is IPlayerPacket playerPacket && playerPacket.PeerId == 0)
-            playerPacket.PeerId = NetworkManager.LocalPeerId;
+        if (this is IPlayerPacket playerPacket)
+        {
+            if (!NetworkManager.IsHandshakeComplete)
+                return;
+
+            if (playerPacket.PeerId == 0)
+                playerPacket.PeerId = NetworkManager.LocalPeerId;
+        }
 
         using var stream = new MemoryStream();
         using var writer = new BinaryWriter(stream, Encoding.UTF8);

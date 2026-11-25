@@ -4,6 +4,7 @@ using SFM.Multiplayer.Attributes;
 using SFM.Multiplayer.Core;
 using SFM.Multiplayer.Networking.Serialization;
 using SFM.Multiplayer.Networking.Serialization.Packets;
+using SFM.Multiplayer.Sync;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -23,6 +24,9 @@ public class NetworkPeer
     public float SpawnRotationY { get; set; } = 0f;
 
     public bool IsLocal => NetworkManager.LocalPeerId == PeerId;
+
+    public PacketPlayerCustomization? LastCustomization { get; set; }
+    public PacketPlayerEquipment? LastEquipment { get; set; }
 }
 
 public static class NetworkManager
@@ -31,6 +35,7 @@ public static class NetworkManager
     public static Dictionary<ulong, NetworkPeer> Peers { get; } = new();
 
     public static bool IsConnected => Transport != null && Transport.IsRunning;
+    public static bool IsHandshakeComplete => IsConnected && LocalPeerId != 0 && Peers.ContainsKey(LocalPeerId);
     public static bool IsHost => Transport != null && Transport.IsHost;
     public static ulong LocalPeerId = 0;
     public static ulong HostPeerId = 0;
@@ -39,8 +44,9 @@ public static class NetworkManager
     public static StageType LocalStage => InGameManager.Instance?.CurrentStageController?.StageType ?? StageType.None;
 
     private static bool _isDisconnecting;
-    private static Dictionary<PacketTarget, Dictionary<PacketType, Func<BinaryReader, BasePacket>>> _packets = new();
-    private static Dictionary<(PacketTarget, PacketType), List<(PacketFlags, Action<ulong, BasePacket>)>> _listeners = new();
+    private static readonly Dictionary<PacketTarget, Dictionary<PacketType, Func<BinaryReader, BasePacket>>> _packets = new();
+    private static readonly Dictionary<PacketType, PacketChannel> _packetChannels = new();
+    private static readonly Dictionary<(PacketTarget, PacketType), List<(PacketFlags, Action<ulong, BasePacket>)>> _listeners = new();
 
     public static void Initialize()
     {
@@ -105,6 +111,8 @@ public static class NetworkManager
 
                 packetMap[attribute.Type] = factory;
             }
+
+            _packetChannels[attribute.Type] = attribute.Channel;
         }
 
         // Register listeners
@@ -160,15 +168,41 @@ public static class NetworkManager
 
     public static void SetName(string name)
     {
-        if (LocalPlayerName == name)
+        if (string.IsNullOrWhiteSpace(name) || LocalPlayerName == name)
             return;
 
         LocalPlayerName = name;
 
-        if (IsConnected)
+        if (IsHandshakeComplete)
         {
-            // TODO: Send a packet
+            if (Peers.TryGetValue(LocalPeerId, out var localPeer))
+                localPeer.PlayerName = name;
+
+            new PacketPeerNameChanged
+            {
+                PeerId = LocalPeerId,
+                PlayerName = name,
+            }.Send();
         }
+    }
+
+    public static void NotifyLocalStageChanged(StageType stage)
+    {
+        if (!IsHandshakeComplete)
+            return;
+
+        if (Peers.TryGetValue(LocalPeerId, out var localPeer))
+        {
+            if (localPeer.CurrentStage == stage)
+                return;
+            localPeer.CurrentStage = stage;
+        }
+
+        new PacketPeerStageChanged
+        {
+            PeerId = LocalPeerId,
+            Stage = stage,
+        }.Send();
     }
 
     private static void SetupTransport(INetworkTransport transport)
@@ -230,7 +264,7 @@ public static class NetworkManager
             LocalPeerId = 0;
             HostPeerId = 0;
             Peers.Clear();
-            // TODO: Remove all players, reset everything, maybe reload the stage for easier resetting everything?
+            RemotePlayerManager.ClearAll();
         }
         catch (Exception ex)
         {
@@ -267,13 +301,17 @@ public static class NetworkManager
         Plugin.Log.LogInfo($"[NetworkManager] Peer {peerId} disconnected. Reason: {reason}");
         if (Peers.TryGetValue(peerId, out var peer))
         {
-            // TODO: Despawn the player
             Peers.Remove(peerId);
+            RemotePlayerManager.OnPeerRemoved(peerId);
         }
 
         if (IsHost)
         {
-            // TODO: We are the host, so tell everyone else this client left
+            new PacketPeerLeft
+            {
+                PeerId = peerId,
+                Reason = reason,
+            }.Send();
         }
         else if (peerId == HostPeerId)
         {
@@ -284,78 +322,113 @@ public static class NetworkManager
 
     private static void HandleDataReceived(ulong senderPeerId, byte[] data, PacketChannel channel)
     {
-        using var stream = new MemoryStream(data);
-        using var reader = new BinaryReader(stream);
-        var ourTarget = IsHost ? PacketTarget.Host : PacketTarget.Client;
-        if (!_packets.TryGetValue(ourTarget, out var packets))
+        if (data == null || data.Length < 6)
         {
-            Plugin.Log.LogWarning($"[NetworkManager] No packets registered for {ourTarget}");
+            Plugin.Log.LogWarning($"[NetworkManager] Ignoring malformed/short packet from peer {senderPeerId}");
             return;
         }
 
-        var magic = reader.ReadUInt32();
-        if (magic != Constants.NETWORK_MAGIC)
+        try
         {
-            Plugin.Log.LogWarning($"[NetworkManager] Client sent invalid packet magic");
-            if (!IsHost)
-                Disconnect();
-            // TODO: The host should be kicking the client, too lazy to implement this right now
-            return;
-        }
-
-        var packetType = (PacketType)reader.ReadUInt16();
-        if (!packets.TryGetValue(packetType, out var factory))
-        {
-            Plugin.Log.LogWarning($"[NetworkManager] Missing packet factory for {packetType} received on {ourTarget}");
-            return;
-        }
-
-        var packet = factory.Invoke(reader);
-        if (!_listeners.TryGetValue((ourTarget, packetType), out var entries) || entries.Count <= 0)
-        {
-            Plugin.Log.LogWarning($"[NetworkManager] Packet {packetType} for {ourTarget} has no listeners");
-            return;
-        }
-
-        foreach (var (packetFlags, callback) in entries)
-        {
-            if (packetFlags.HasFlag(PacketFlags.IgnoreSelf))
+            using var stream = new MemoryStream(data);
+            using var reader = new BinaryReader(stream);
+            var ourTarget = IsHost ? PacketTarget.Host : PacketTarget.Client;
+            if (!_packets.TryGetValue(ourTarget, out var packets))
             {
-                if (packet is IPlayerPacket playerPacket)
+                Plugin.Log.LogWarning($"[NetworkManager] No packets registered for {ourTarget}");
+                return;
+            }
+
+            var magic = reader.ReadUInt32();
+            if (magic != Constants.NETWORK_MAGIC)
+            {
+                Plugin.Log.LogWarning($"[NetworkManager] Peer {senderPeerId} sent invalid packet magic");
+                if (!IsHost)
+                    Disconnect();
+                else
+                    Transport?.DisconnectPeer(senderPeerId, "Invalid packet magic");
+                return;
+            }
+
+            var packetType = (PacketType)reader.ReadUInt16();
+            if (!packets.TryGetValue(packetType, out var factory))
+            {
+                Plugin.Log.LogWarning($"[NetworkManager] Missing packet factory for {packetType} received on {ourTarget}");
+                return;
+            }
+
+            var packet = factory.Invoke(reader);
+            if (!_listeners.TryGetValue((ourTarget, packetType), out var entries) || entries.Count <= 0)
+            {
+                Plugin.Log.LogWarning($"[NetworkManager] Packet {packetType} for {ourTarget} has no listeners");
+                return;
+            }
+
+            bool peerKnown = Peers.ContainsKey(senderPeerId);
+            bool handledValidly = false;
+
+            foreach (var (packetFlags, callback) in entries)
+            {
+                if (packetFlags.HasFlag(PacketFlags.IgnoreSelf))
                 {
-                    if (playerPacket.PeerId == LocalPeerId)
+                    if (packet is IPlayerPacket playerPacket)
                     {
-                        // No log here because we send deltas every tick which will spam a lot
+                        if (playerPacket.PeerId == LocalPeerId)
+                            continue;
+                    }
+                    else
+                    {
+                        Plugin.Log.LogError($"[NetworkManager] Packet {packetType} has flag {PacketFlags.IgnoreSelf} but does not implement 'IPlayerPacket'");
+                        continue;
+                    }
+                }
+
+                if (packetFlags.HasFlag(PacketFlags.Connectionless))
+                {
+                    if (peerKnown)
+                    {
+                        Plugin.Log.LogWarning($"[NetworkManager] Packet {packetType} has flag {PacketFlags.Connectionless} but peer {senderPeerId} is already known");
                         continue;
                     }
                 }
                 else
                 {
-                    Plugin.Log.LogError($"[NetworkManager] Packet {packetType} has flag {PacketFlags.IgnoreSelf} but not inheriting 'IPlayerPacket' interface");
-                    continue;
+                    if (!peerKnown)
+                    {
+                        Plugin.Log.LogWarning($"[NetworkManager] Ignoring {packetType} from unauthenticated peer {senderPeerId}");
+                        continue;
+                    }
                 }
+
+                if (IsHost && peerKnown && packet is IPlayerPacket senderPacket && senderPacket.PeerId != senderPeerId)
+                    senderPacket.PeerId = senderPeerId;
+
+                callback(senderPeerId, packet);
+                handledValidly = true;
             }
 
-            if (packetFlags.HasFlag(PacketFlags.Connectionless))
+            // Host zero-copy relay: Only relay authenticated player packets using authoritative PacketAttribute.Channel
+            if (IsHost && peerKnown && senderPeerId != LocalPeerId && packet is IPlayerPacket && handledValidly)
             {
-                // Block if we know about this client already
-                if (Peers.ContainsKey(senderPeerId))
-                {
-                    Plugin.Log.LogWarning($"[NetworkManager] Packet {packetType} has flag {PacketFlags.Connectionless} but we already know about the client");
-                    continue;
-                }
+                var relayChannel = _packetChannels.TryGetValue(packetType, out var registeredChannel) ? registeredChannel : channel;
+                RelayPacketToOthers(senderPeerId, data, relayChannel);
             }
-            else
-            {
-                // Block if we don't know about this client yet
-                if (!Peers.ContainsKey(senderPeerId))
-                {
-                    Plugin.Log.LogWarning($"[NetworkManager] Packet {packetType} does not have flag {PacketFlags.Connectionless} but we don't know about this client yet");
-                    continue;
-                }
-            }
+        }
+        catch (Exception ex)
+        {
+            Plugin.Log.LogError($"[NetworkManager] Failed processing packet from peer {senderPeerId}: {ex}");
+        }
+    }
 
-            callback(senderPeerId, packet);
+    public static void RelayPacketToOthers(ulong senderPeerId, byte[] data, PacketChannel channel)
+    {
+        if (Transport == null || !IsHost)
+            return;
+
+        foreach (var peerId in Peers.Keys)
+        {
+            if (peerId != LocalPeerId && peerId != senderPeerId)
+                Transport.SendPacket(peerId, data, channel);
         }
     }
 
@@ -379,24 +452,75 @@ public static class NetworkManager
 
         ulong assignedPeerId = Transport?.CreatePeerId(senderPeerId) ?? senderPeerId;
 
+        // Build list of already connected peers (excluding host and the joining peer)
+        var existingList = new List<PeerInfoSnapshot>();
+        foreach (var existing in Peers.Values)
+        {
+            if (existing.PeerId != LocalPeerId && existing.PeerId != assignedPeerId)
+            {
+                existingList.Add(new PeerInfoSnapshot
+                {
+                    PeerId = existing.PeerId,
+                    PlayerName = existing.PlayerName,
+                    CurrentStage = existing.CurrentStage,
+                });
+            }
+        }
+
         new PacketClientJoinResponse
         {
             AssignedPeerId = assignedPeerId,
             RejectReason = string.Empty,
+            HostPeerId = LocalPeerId,
+            HostPlayerName = LocalPlayerName,
+            HostStage = LocalStage,
+            ExistingPeers = existingList,
         }.Send(senderPeerId);
 
-        Peers[assignedPeerId] = new NetworkPeer
+        // Tell all other existing clients that this new peer joined
+        foreach (var existingPeerId in Peers.Keys)
+        {
+            if (existingPeerId != LocalPeerId && existingPeerId != assignedPeerId)
+            {
+                new PacketPeerJoined
+                {
+                    PeerId = assignedPeerId,
+                    PlayerName = packet.PlayerName,
+                    CurrentStage = packet.CurrentStage,
+                }.Send(existingPeerId);
+            }
+        }
+
+        var newPeer = new NetworkPeer
         {
             PeerId = assignedPeerId,
             PlayerName = packet.PlayerName,
             CurrentStage = packet.CurrentStage,
         };
+        Peers[assignedPeerId] = newPeer;
 
         Plugin.Log.LogInfo($"[NetworkManager] Client '{packet.PlayerName}' joined successfully with PeerId {assignedPeerId}");
 
-        // TODO: Synchronize existing peers with the new client
-        // TODO: Send current world/stage state and existing players to the new client
-        // TODO: Broadcast the new player to all existing peers
+        // Spawn remote player avatar on host
+        RemotePlayerManager.OnPeerAdded(newPeer);
+
+        // Phase 1 Synchronization:
+        // 1. Send Host's current customization and equipment to joining peer
+        PlayerSyncManager.SendLocalCustomization(assignedPeerId);
+        PlayerSyncManager.SendLocalEquipment(assignedPeerId);
+
+        // 2. Send joining peer's stage placed objects
+        PlacedObjectSyncManager.SendStageObjects(assignedPeerId, newPeer.CurrentStage);
+
+        // 3. Send cached customization and equipment of existing peers to joining peer
+        foreach (var existingPeer in Peers.Values)
+        {
+            if (existingPeer.PeerId != LocalPeerId && existingPeer.PeerId != assignedPeerId)
+            {
+                existingPeer.LastCustomization?.Send(assignedPeerId);
+                existingPeer.LastEquipment?.Send(assignedPeerId);
+            }
+        }
     }
 
     [PacketListener(PacketTarget.Client, PacketFlags.Connectionless)]
@@ -409,9 +533,35 @@ public static class NetworkManager
             return;
         }
 
-        HostPeerId = senderPeerId;
+        HostPeerId = packet.HostPeerId != 0 ? packet.HostPeerId : senderPeerId;
         LocalPeerId = packet.AssignedPeerId;
 
+        // 1. Register Host in Peers
+        var hostPeer = new NetworkPeer
+        {
+            PeerId = HostPeerId,
+            PlayerName = string.IsNullOrEmpty(packet.HostPlayerName) ? "Host" : packet.HostPlayerName,
+            CurrentStage = packet.HostStage,
+        };
+        Peers[HostPeerId] = hostPeer;
+
+        // 2. Register other existing peers in Peers
+        if (packet.ExistingPeers != null)
+        {
+            foreach (var existing in packet.ExistingPeers)
+            {
+                var otherPeer = new NetworkPeer
+                {
+                    PeerId = existing.PeerId,
+                    PlayerName = existing.PlayerName,
+                    CurrentStage = existing.CurrentStage,
+                };
+                Peers[existing.PeerId] = otherPeer;
+                RemotePlayerManager.OnPeerAdded(otherPeer);
+            }
+        }
+
+        // 3. Register Local player in Peers
         Peers[LocalPeerId] = new NetworkPeer
         {
             PeerId = LocalPeerId,
@@ -419,10 +569,66 @@ public static class NetworkManager
             CurrentStage = LocalStage,
         };
 
-        Plugin.Log.LogInfo($"[NetworkManager] Handshake completed successfully. LocalPeerId: {LocalPeerId}, HostPeerId: {HostPeerId}");
+        Plugin.Log.LogInfo($"[NetworkManager] Handshake completed successfully. LocalPeerId: {LocalPeerId}, HostPeerId: {HostPeerId}. Known peers count: {Peers.Count}");
 
-        // TODO: Request/receive existing player data and world state from host
-        // TODO: Spawn remote representations for existing peers in current stage
-        // TODO: Start sending transform and state update packets to host
+        // Spawn avatar for host
+        RemotePlayerManager.OnPeerAdded(hostPeer);
+
+        // Phase 1: Send client's local customization and equipment to Host
+        PlayerSyncManager.SendLocalCustomization();
+        PlayerSyncManager.SendLocalEquipment();
+    }
+
+    [PacketListener(PacketTarget.Client, PacketFlags.None)]
+    private static void HandlePacketPeerJoined(ulong senderPeerId, PacketPeerJoined packet)
+    {
+        if (packet.PeerId == LocalPeerId)
+            return;
+
+        var peer = new NetworkPeer
+        {
+            PeerId = packet.PeerId,
+            PlayerName = packet.PlayerName,
+            CurrentStage = packet.CurrentStage,
+        };
+        Peers[packet.PeerId] = peer;
+        Plugin.Log.LogInfo($"[NetworkManager] Remote peer joined: {packet.PlayerName} (ID: {packet.PeerId})");
+
+        RemotePlayerManager.OnPeerAdded(peer);
+    }
+
+    [PacketListener(PacketTarget.Client, PacketFlags.None)]
+    private static void HandlePacketPeerLeft(ulong senderPeerId, PacketPeerLeft packet)
+    {
+        if (Peers.TryGetValue(packet.PeerId, out var peer))
+        {
+            Peers.Remove(packet.PeerId);
+            Plugin.Log.LogInfo($"[NetworkManager] Remote peer left: {peer.PlayerName} (ID: {packet.PeerId}). Reason: {packet.Reason}");
+            RemotePlayerManager.OnPeerRemoved(packet.PeerId);
+        }
+    }
+
+    [PacketListener(PacketTarget.Both, PacketFlags.IgnoreSelf)]
+    private static void HandlePacketPeerStageChanged(ulong senderPeerId, PacketPeerStageChanged packet)
+    {
+        if (Peers.TryGetValue(packet.PeerId, out var peer))
+        {
+            peer.CurrentStage = packet.Stage;
+            Plugin.Log.LogInfo($"[NetworkManager] Peer '{peer.PlayerName}' ({packet.PeerId}) moved to stage {packet.Stage}");
+            RemotePlayerManager.OnPeerStageChanged(packet.PeerId, packet.Stage);
+
+            if (IsHost && !peer.IsLocal)
+                PlacedObjectSyncManager.SendStageObjects(packet.PeerId, packet.Stage);
+        }
+    }
+
+    [PacketListener(PacketTarget.Both, PacketFlags.IgnoreSelf)]
+    private static void HandlePacketPeerNameChanged(ulong senderPeerId, PacketPeerNameChanged packet)
+    {
+        if (Peers.TryGetValue(packet.PeerId, out var peer))
+        {
+            peer.PlayerName = packet.PlayerName;
+            Plugin.Log.LogInfo($"[NetworkManager] Peer {packet.PeerId} updated name to '{packet.PlayerName}'");
+        }
     }
 }

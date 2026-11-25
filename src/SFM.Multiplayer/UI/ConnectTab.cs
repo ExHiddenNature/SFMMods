@@ -313,7 +313,7 @@ public class ConnectTab
 
 	public void Update()
 	{
-		_updateTimer += Time.deltaTime;
+		_updateTimer += Time.unscaledDeltaTime;
 		if (_updateTimer < 0.25f)
 			return;
 		_updateTimer = 0f;
@@ -349,8 +349,11 @@ public class ConnectTab
 
 	private void UpdateConnectedView()
 	{
-		_statusLabel.text = $"<b>Status:</b> {(NetworkManager.IsHost ? "<color=#40DA73>Hosting</color>" : "<color=#40DADA>Connected as Client</color>")}";
-		_peerIdLabel.text = $"<b>My Peer ID:</b> {NetworkManager.LocalPeerId}";
+		string statusText = NetworkManager.IsHost
+			? "<color=#40DA73>Hosting</color>"
+			: (NetworkManager.IsHandshakeComplete ? "<color=#40DADA>Connected as Client</color>" : "<color=#F3CC4D>Connecting...</color>");
+		_statusLabel.text = $"<b>Status:</b> {statusText}";
+		_peerIdLabel.text = $"<b>My Peer ID:</b> {(NetworkManager.IsHandshakeComplete ? NetworkManager.LocalPeerId.ToString() : "Pending...")}";
 		_stageLabel.text = $"<b>My Current Stage:</b> {NetworkManager.LocalStage}";
 
 		_peersHeaderLabel.text = $"<b>Connected Players ({NetworkManager.Peers.Count}):</b>";

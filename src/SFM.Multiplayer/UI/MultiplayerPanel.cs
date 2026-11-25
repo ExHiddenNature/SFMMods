@@ -28,6 +28,7 @@ public class MultiplayerPanel : PanelBase
 	}
 
 	private TabType _currentTab = TabType.Connect;
+	private bool _savedCursorVisible;
 
 	private ButtonRef _connectTabBtn = null!;
 	private ButtonRef _debugTabBtn = null!;
@@ -43,6 +44,9 @@ public class MultiplayerPanel : PanelBase
 
 	public override void SetActive(bool active)
 	{
+		if (active && !Enabled)
+			_savedCursorVisible = CursorController.Instance != null ? CursorController.Instance.IsVisible : Cursor.visible;
+
 		if (!active && UniverseLib.Input.InputManager.Rebinding)
 			UniverseLib.Input.InputManager.EndRebind();
 
@@ -68,44 +72,44 @@ public class MultiplayerPanel : PanelBase
 		{
 			if (uiActive)
 			{
-				Cursor.lockState = CursorLockMode.None;
-				Cursor.visible = true;
 				if (CursorController.Instance != null)
+				{
 					CursorController.SetVisible(true);
+				}
+				else
+				{
+					Cursor.lockState = CursorLockMode.None;
+					Cursor.visible = true;
+				}
 			}
 			else
 			{
 				bool inGame = InGameManager.Instance != null;
-				bool shouldBeVisible = false;
+				bool shouldBeVisible;
 
 				if (inGame)
 				{
-					if (InGameUiManager.Instance != null)
-					{
-						// In-game: only keep cursor visible if a native game panel (e.g., pause menu, dialogue) is active
-						shouldBeVisible = InGameUiManager.Instance.basePanelStack != null && InGameUiManager.Instance.basePanelStack.Count > 0;
-						InGameUiManager.Instance.IsOpenSomeCancelInputUi = shouldBeVisible;
-					}
+					var ui = InGameUiManager.Instance;
+					bool gameMenuOpen = ui != null &&
+						(ui.IsOpenSomeUi || (ui.basePanelStack != null && ui.basePanelStack.Count > 0));
+					shouldBeVisible = gameMenuOpen || _savedCursorVisible;
+					_savedCursorVisible = false;
 				}
 				else
 				{
 					// At title/main menu, cursor should always be visible
 					shouldBeVisible = true;
+					_savedCursorVisible = false;
 				}
 
-				if (shouldBeVisible)
+				if (CursorController.Instance != null)
 				{
-					Cursor.lockState = CursorLockMode.None;
-					Cursor.visible = true;
-					if (CursorController.Instance != null)
-						CursorController.SetVisible(true);
+					CursorController.SetVisible(shouldBeVisible);
 				}
 				else
 				{
-					Cursor.lockState = CursorLockMode.Locked;
-					Cursor.visible = false;
-					if (CursorController.Instance != null)
-						CursorController.SetVisible(false);
+					Cursor.lockState = shouldBeVisible ? CursorLockMode.None : CursorLockMode.Locked;
+					Cursor.visible = shouldBeVisible;
 				}
 			}
 		}

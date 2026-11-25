@@ -1,13 +1,11 @@
 using HarmonyLib;
 using UniverseLib.Input;
 
-namespace SFM.MUltiplayer.Patches;
+namespace SFM.Multiplayer.Patches;
 
 /// <summary>
-/// Disables UniverseLib's broken CursorUnlocker loop which forcibly sets Cursor.visible = true
-/// every frame at WaitForEndOfFrame(), preventing the game from ever hiding the mouse.
-/// By completely skipping UpdateCursorControl and disabling UniverseLib's EventSystem override,
-/// UniverseLib leaves both cursor control and EventSystem management to the game and CustomMissionsManager.
+/// Disables UniverseLib's CursorUnlocker loop which overrides Cursor.visible and Cursor.lockState
+/// at WaitForEndOfFrame() even when Force_Unlock_Mouse is false.
 /// </summary>
 [HarmonyPatch(typeof(CursorUnlocker), "UpdateCursorControl")]
 public static class UniverseLibCursorPatch

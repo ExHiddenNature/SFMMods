@@ -9,8 +9,8 @@ using UnityEngine;
 namespace SFM.Multiplayer.Patches;
 
 /// <summary>
-/// When the Custom Missions Manager UI is open, suppresses camera rotation, player locomotion,
-/// and in-game keyboard/controller inputs, while ensuring the cursor remains unlocked and visible.
+/// When the SFM.Multiplayer UI panel is open, suppresses camera rotation, player locomotion,
+/// and in-game keyboard/controller inputs, while keeping the cursor unlocked and visible.
 /// </summary>
 public static class CameraAndInputBlockPatch
 {
@@ -236,6 +236,17 @@ public static class CameraAndInputBlockPatch
 
 	[HarmonyPatch(typeof(InGameUiManager), nameof(InGameUiManager.IsOpenSomeCancelInputUi), MethodType.Getter)]
 	public static class InGameUiManagerIsOpenSomeCancelInputUiPatch
+	{
+		[HarmonyPostfix]
+		public static void Postfix(ref bool __result)
+		{
+			if (IsUiOpen)
+				__result = true;
+		}
+	}
+
+	[HarmonyPatch(typeof(InGameUiManager), nameof(InGameUiManager.IsOpenSomeUi), MethodType.Getter)]
+	public static class InGameUiManagerIsOpenSomeUiPatch
 	{
 		[HarmonyPostfix]
 		public static void Postfix(ref bool __result)
