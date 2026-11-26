@@ -360,6 +360,106 @@ public static class NpcSyncPatches
         return false;
     }
 
+    [HarmonyPatch(typeof(NpcChairSubState), nameof(NpcChairSubState.OnEnter))]
+    [HarmonyPostfix]
+    public static void NpcChairSubState_OnEnter_Postfix(NpcChairSubState __instance)
+    {
+        if (!NetworkManager.IsConnected || !StageOwnershipManager.IsLocalStageOwner || __instance == null)
+            return;
+
+        NpcSyncManager.OnNpcChairSitDown(__instance);
+    }
+
+    [HarmonyPatch(typeof(NpcChairSubState), "UpdateSitDown")]
+    [HarmonyPrefix]
+    public static void NpcChairSubState_UpdateSitDown_Prefix(NpcChairSubState __instance, out NpcChairSubState.ChairState __state)
+    {
+        __state = __instance != null ? __instance.currentChairState : NpcChairSubState.ChairState.SitDown;
+    }
+
+    [HarmonyPatch(typeof(NpcChairSubState), "UpdateSitDown")]
+    [HarmonyPostfix]
+    public static void NpcChairSubState_UpdateSitDown_Postfix(NpcChairSubState __instance, NpcChairSubState.ChairState __state)
+    {
+        if (!NetworkManager.IsConnected || !StageOwnershipManager.IsLocalStageOwner || __instance == null)
+            return;
+
+        if (__state == NpcChairSubState.ChairState.SitDown && __instance.currentChairState == NpcChairSubState.ChairState.Action)
+            NpcSyncManager.OnNpcChairAction(__instance.nca?.NpcController);
+    }
+
+    [HarmonyPatch(typeof(NpcChairSubState), "UpdateAction")]
+    [HarmonyPrefix]
+    public static void NpcChairSubState_UpdateAction_Prefix(NpcChairSubState __instance, out NpcChairSubState.ChairState __state)
+    {
+        __state = __instance != null ? __instance.currentChairState : NpcChairSubState.ChairState.Action;
+    }
+
+    [HarmonyPatch(typeof(NpcChairSubState), "UpdateAction")]
+    [HarmonyPostfix]
+    public static void NpcChairSubState_UpdateAction_Postfix(NpcChairSubState __instance, NpcChairSubState.ChairState __state)
+    {
+        if (!NetworkManager.IsConnected || !StageOwnershipManager.IsLocalStageOwner || __instance == null)
+            return;
+
+        if (__state == NpcChairSubState.ChairState.Action && __instance.currentChairState == NpcChairSubState.ChairState.StandUp)
+            NpcSyncManager.OnNpcChairStandUp(__instance.nca?.NpcController);
+    }
+
+    [HarmonyPatch(typeof(NpcLaundrySubState), "UpdateMoveToChair")]
+    [HarmonyPrefix]
+    public static void NpcLaundrySubState_UpdateMoveToChair_Prefix(NpcLaundrySubState __instance, out NpcLaundrySubState.State __state)
+    {
+        __state = __instance != null ? __instance.currentState : NpcLaundrySubState.State.MoveToChair;
+    }
+
+    [HarmonyPatch(typeof(NpcLaundrySubState), "UpdateMoveToChair")]
+    [HarmonyPostfix]
+    public static void NpcLaundrySubState_UpdateMoveToChair_Postfix(NpcLaundrySubState __instance, NpcLaundrySubState.State __state)
+    {
+        if (!NetworkManager.IsConnected || !StageOwnershipManager.IsLocalStageOwner || __instance == null)
+            return;
+
+        if (__state == NpcLaundrySubState.State.MoveToChair && __instance.currentState == NpcLaundrySubState.State.SitDown)
+            NpcSyncManager.OnNpcLaundrySitDown(__instance);
+    }
+
+    [HarmonyPatch(typeof(NpcLaundrySubState), "UpdateSitDown")]
+    [HarmonyPrefix]
+    public static void NpcLaundrySubState_UpdateSitDown_Prefix(NpcLaundrySubState __instance, out NpcLaundrySubState.State __state)
+    {
+        __state = __instance != null ? __instance.currentState : NpcLaundrySubState.State.SitDown;
+    }
+
+    [HarmonyPatch(typeof(NpcLaundrySubState), "UpdateSitDown")]
+    [HarmonyPostfix]
+    public static void NpcLaundrySubState_UpdateSitDown_Postfix(NpcLaundrySubState __instance, NpcLaundrySubState.State __state)
+    {
+        if (!NetworkManager.IsConnected || !StageOwnershipManager.IsLocalStageOwner || __instance == null)
+            return;
+
+        if (__state == NpcLaundrySubState.State.SitDown && __instance.currentState == NpcLaundrySubState.State.Sit)
+            NpcSyncManager.OnNpcChairAction(__instance.nca?.NpcController);
+    }
+
+    [HarmonyPatch(typeof(NpcLaundrySubState), "UpdateSit")]
+    [HarmonyPrefix]
+    public static void NpcLaundrySubState_UpdateSit_Prefix(NpcLaundrySubState __instance, out NpcLaundrySubState.State __state)
+    {
+        __state = __instance != null ? __instance.currentState : NpcLaundrySubState.State.Sit;
+    }
+
+    [HarmonyPatch(typeof(NpcLaundrySubState), "UpdateSit")]
+    [HarmonyPostfix]
+    public static void NpcLaundrySubState_UpdateSit_Postfix(NpcLaundrySubState __instance, NpcLaundrySubState.State __state)
+    {
+        if (!NetworkManager.IsConnected || !StageOwnershipManager.IsLocalStageOwner || __instance == null)
+            return;
+
+        if (__state == NpcLaundrySubState.State.Sit && __instance.currentState == NpcLaundrySubState.State.StandUp)
+            NpcSyncManager.OnNpcChairStandUp(__instance.nca?.NpcController);
+    }
+
     [HarmonyPatch(typeof(NpcWaitTokenState), nameof(NpcWaitTokenState.OnEnter))]
     [HarmonyPrefix]
     public static bool NpcWaitTokenState_OnEnter_Prefix()

@@ -138,7 +138,11 @@ public static class AmbientSyncPatches
     public static bool SitNpcManager_Spawn_Prefix()
     {
         if (!StageOwnershipManager.ShouldSuppressLocalSimulation)
+        {
+            if (NetworkManager.IsConnected && StageOwnershipManager.IsLocalStageOwner)
+                NpcSyncManager.BeginDeferredFixedSpawn();
             return true;
+        }
 
         NpcSyncManager.SuppressedInitialStageSpawn = true;
         return false;
@@ -148,6 +152,8 @@ public static class AmbientSyncPatches
     [HarmonyPostfix]
     public static void SitNpcManager_Spawn_Postfix()
     {
+        NpcSyncManager.FlushDeferredFixedSitSpawns();
+        AmbientSyncManager.SyncOccupiedChairsFromScene();
         NpcSyncManager.BroadcastSitPositions();
     }
 

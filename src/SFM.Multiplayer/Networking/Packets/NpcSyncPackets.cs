@@ -24,6 +24,8 @@ public enum NpcAnimEventKind : byte
     FadeOutStart = 4,
     Teleport = 5,
     SumahoLight = 6,
+    ChairSitDown = 7,
+    ChairStandUp = 8,
 }
 
 public struct NpcSpawnData
@@ -47,6 +49,9 @@ public struct NpcSpawnData
     public bool IsInConbiniArea;
     public bool IsInConbiniRegiWait;
     public bool IsFadeOutStarted;
+    public bool IsSit;
+    public byte ChairActionType;
+    public Vector3 AvatarLocalPosition;
 
     public void Write(BinaryWriter writer)
     {
@@ -69,6 +74,9 @@ public struct NpcSpawnData
         writer.Write(IsInConbiniArea);
         writer.Write(IsInConbiniRegiWait);
         writer.Write(IsFadeOutStarted);
+        writer.Write(IsSit);
+        writer.Write(ChairActionType);
+        writer.WriteVector3(AvatarLocalPosition);
     }
 
     public static NpcSpawnData Read(BinaryReader reader)
@@ -94,6 +102,9 @@ public struct NpcSpawnData
             IsInConbiniArea = reader.ReadBoolean(),
             IsInConbiniRegiWait = reader.ReadBoolean(),
             IsFadeOutStarted = reader.ReadBoolean(),
+            IsSit = reader.ReadBoolean(),
+            ChairActionType = reader.ReadByte(),
+            AvatarLocalPosition = reader.ReadVector3(),
         };
     }
 }
@@ -291,6 +302,7 @@ public class PacketNpcAnimationEvent : BasePacket, IStageRoutedPacket
     public int IntArg;
     public float FloatArg1;
     public float FloatArg2;
+    public float FloatArg3;
 
     public override void Serialize(BinaryWriter writer)
     {
@@ -303,6 +315,7 @@ public class PacketNpcAnimationEvent : BasePacket, IStageRoutedPacket
         writer.Write(IntArg);
         writer.Write(FloatArg1);
         writer.Write(FloatArg2);
+        writer.Write(FloatArg3);
     }
 
     public static PacketNpcAnimationEvent Deserialize(BinaryReader reader)
@@ -318,6 +331,7 @@ public class PacketNpcAnimationEvent : BasePacket, IStageRoutedPacket
             IntArg = reader.ReadInt32(),
             FloatArg1 = reader.ReadSingle(),
             FloatArg2 = reader.ReadSingle(),
+            FloatArg3 = reader.ReadSingle(),
         };
     }
 }

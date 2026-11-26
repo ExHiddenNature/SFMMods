@@ -2,7 +2,9 @@ using System;
 using System.Collections.Generic;
 using ExposureUnnoticed2.Master.Stage;
 using ExposureUnnoticed2.Object3D.NPC.Script;
+using ExposureUnnoticed2.Object3D.NPC.Script.State;
 using ExposureUnnoticed2.Object3D.Player.Scripts;
+using ExposureUnnoticed2.Object3D.ScenePlops.ChairSitController;
 using ExposureUnnoticed2.Scripts.InGame;
 using SFM.Multiplayer.Attributes;
 using SFM.Multiplayer.Core;
@@ -31,6 +33,7 @@ public static class NpcSyncManager
         public float TargetRotationY;
         public Vector3 TargetVelocity;
         public float TargetMoveSpeed;
+        public Vector3 TargetAvatarLocalPosition;
         public bool HasMotionSample;
         public float LastPacketTime;
     }
@@ -41,10 +44,12 @@ public static class NpcSyncManager
     private static readonly Dictionary<int, TrackedNpc> _netIdToNpc = new();
     private static readonly Dictionary<IntPtr, TrackedNpc> _ptrToTracked = new();
     private static readonly List<NpcMotionEntry> _motionScratch = new();
+    private static readonly List<int> _deferredFixedSpawnNetIds = new();
 
     private static int _nextNpcNetId = 1;
     private static uint _motionSequence;
     private static float _nextMotionSendTime;
+    private static bool _deferFixedSpawnPackets;
 
     public static bool IsApplyingRemoteSpawn { get; private set; }
     public static bool IsApplyingRemoteState { get; private set; }
@@ -79,6 +84,8 @@ public static class NpcSyncManager
         _netIdToNpc.Clear();
         _ptrToTracked.Clear();
         _motionScratch.Clear();
+        _deferredFixedSpawnNetIds.Clear();
+        _deferFixedSpawnPackets = false;
         _nextNpcNetId = 1;
         _motionSequence = 0;
         SuppressedInitialStageSpawn = false;
@@ -308,12 +315,61 @@ public static class NpcSyncManager
         var spawnData = BuildSpawnDataFromNpc(npc, netId);
         RegisterTrackedNpc(netId, npc, spawnData);
 
+        if (_deferFixedSpawnPackets)
+        {
+            _deferredFixedSpawnNetIds.Add(netId);
+            return;
+        }
+
         new PacketNpcSpawn
         {
             Stage = StageOwnershipManager.CurrentStage,
             Epoch = StageOwnershipManager.CurrentEpoch,
             Npc = spawnData,
         }.Send();
+    }
+
+    public static void BeginDeferredFixedSpawn()
+    {
+        _deferredFixedSpawnNetIds.Clear();
+        _deferFixedSpawnPackets = true;
+    }
+
+    public static void FlushDeferredFixedSitSpawns()
+    {
+        _deferFixedSpawnPackets = false;
+        try
+        {
+            if (!NetworkManager.IsConnected || !StageOwnershipManager.IsLocalStageOwner || _deferredFixedSpawnNetIds.Count == 0)
+                return;
+
+            for (int i = 0; i < _deferredFixedSpawnNetIds.Count; i++)
+            {
+                int netId = _deferredFixedSpawnNetIds[i];
+                if (!_netIdToNpc.TryGetValue(netId, out var tracked))
+                    continue;
+
+                var npc = tracked.Controller;
+                if (npc == null || !npc.IsAlive)
+                    continue;
+
+                var spawnData = BuildSpawnDataFromNpc(npc, netId);
+                tracked.SpawnData = spawnData;
+                tracked.TargetPosition = spawnData.Position;
+                tracked.TargetRotationY = spawnData.RotationY;
+
+                new PacketNpcSpawn
+                {
+                    Stage = StageOwnershipManager.CurrentStage,
+                    Epoch = StageOwnershipManager.CurrentEpoch,
+                    Npc = spawnData,
+                }.Send();
+            }
+        }
+        finally
+        {
+            _deferredFixedSpawnNetIds.Clear();
+        }
     }
 
     public static void OnNpcDestroying(NpcController npc)
@@ -351,7 +407,15 @@ public static class NpcSyncManager
             return;
 
         if (_netIdToNpc.TryGetValue(netId, out var tracked))
+        {
             tracked.SpawnData.State = nextState;
+            if (nextState != NpcStateModel.State.Interact && tracked.SpawnData.IsSit)
+            {
+                tracked.SpawnData.IsSit = false;
+                tracked.SpawnData.ChairActionType = 0;
+                tracked.SpawnData.AvatarLocalPosition = Vector3.zero;
+            }
+        }
 
         SendAnimationEvent(netId, NpcAnimEventKind.StateChanged, (int)nextState);
     }
@@ -399,7 +463,12 @@ public static class NpcSyncManager
         }.Send();
 
         if (_netIdToNpc.TryGetValue(netId, out var tracked))
+        {
             tracked.SpawnData.Position = position;
+            tracked.SpawnData.RotationY = rotation.eulerAngles.y;
+            tracked.TargetPosition = position;
+            tracked.TargetRotationY = rotation.eulerAngles.y;
+        }
     }
 
     public static void BroadcastSitPositions()
@@ -419,7 +488,117 @@ public static class NpcSyncManager
         }
     }
 
-    public static void SendAnimationEvent(int netId, NpcAnimEventKind kind, int intArg = 0, float floatArg1 = 0f, float floatArg2 = 0f)
+    public static void OnNpcChairSitDown(NpcChairSubState subState)
+    {
+        if (!NetworkManager.IsConnected || !StageOwnershipManager.IsLocalStageOwner || subState == null)
+            return;
+
+        var nca = subState.nca;
+        var npc = nca?.NpcController;
+        var sm = nca?.StateModel;
+        if (npc == null || sm == null || !TryGetNetId(npc, out int netId))
+            return;
+
+        ChairSitController? chair = null;
+        var rp = sm.RouteData?.GetNextPoint();
+        var sitMgr = SitNpcManager.Instance;
+        if (rp != null && sitMgr?.chairDict != null && sitMgr.chairDict.TryGetValue(rp, out var mappedChair))
+            chair = mappedChair;
+
+        var referenceTransform = rp != null ? rp.transform : npc.Transform;
+        var localOffset = ComputeChairAvatarLocalOffset(chair, referenceTransform, sm.AvatarSizeScale);
+        EmitSitDown(netId, sm.CurrentChairActionType, localOffset);
+    }
+
+    public static void OnNpcLaundrySitDown(NpcLaundrySubState subState)
+    {
+        if (!NetworkManager.IsConnected || !StageOwnershipManager.IsLocalStageOwner || subState == null)
+            return;
+
+        var nca = subState.nca;
+        var npc = nca?.NpcController;
+        var sm = nca?.StateModel;
+        if (npc == null || sm == null || !TryGetNetId(npc, out int netId))
+            return;
+
+        var chair = subState.chair;
+        var referenceTransform = chair?.routePoint != null ? chair.routePoint.transform : npc.Transform;
+        var localOffset = ComputeChairAvatarLocalOffset(chair, referenceTransform, sm.AvatarSizeScale);
+        EmitSitDown(netId, sm.CurrentChairActionType, localOffset);
+    }
+
+    public static void OnNpcChairAction(NpcController? npc)
+    {
+        if (!NetworkManager.IsConnected || !StageOwnershipManager.IsLocalStageOwner || npc == null)
+            return;
+
+        if (!TryGetNetId(npc, out int netId))
+            return;
+
+        var nca = npc.Nca;
+        var sm = nca?.StateModel;
+        var avTransform = nca?.AvatarComponent?.transform;
+        var actionType = sm != null ? sm.CurrentChairActionType : NpcChairSubState.ChairActionType.None;
+        Vector3 localPos = avTransform != null
+            ? avTransform.localPosition
+            : (_netIdToNpc.TryGetValue(netId, out var t) ? t.SpawnData.AvatarLocalPosition : Vector3.zero);
+
+        if (_netIdToNpc.TryGetValue(netId, out var tracked))
+        {
+            tracked.SpawnData.IsSit = true;
+            tracked.SpawnData.ChairActionType = (byte)actionType;
+            tracked.SpawnData.AvatarLocalPosition = localPos;
+        }
+
+        SendAnimationEvent(netId, NpcAnimEventKind.ChairAction, (int)actionType, localPos.x, localPos.y, localPos.z);
+    }
+
+    public static void OnNpcChairStandUp(NpcController? npc)
+    {
+        if (!NetworkManager.IsConnected || !StageOwnershipManager.IsLocalStageOwner || npc == null)
+            return;
+
+        if (!TryGetNetId(npc, out int netId))
+            return;
+
+        if (_netIdToNpc.TryGetValue(netId, out var tracked))
+        {
+            tracked.SpawnData.IsSit = false;
+            tracked.SpawnData.ChairActionType = 0;
+        }
+
+        SendAnimationEvent(netId, NpcAnimEventKind.ChairStandUp);
+    }
+
+    private static void EmitSitDown(int netId, NpcChairSubState.ChairActionType actionType, Vector3 localOffset)
+    {
+        if (_netIdToNpc.TryGetValue(netId, out var tracked))
+        {
+            tracked.SpawnData.IsSit = true;
+            tracked.SpawnData.ChairActionType = (byte)actionType;
+            tracked.SpawnData.AvatarLocalPosition = localOffset;
+        }
+
+        SendAnimationEvent(netId, NpcAnimEventKind.ChairSitDown, (int)actionType, localOffset.x, localOffset.y, localOffset.z);
+    }
+
+    private static Vector3 ComputeChairAvatarLocalOffset(ChairSitController? chair, Transform? referenceTransform, float avatarSizeScale)
+    {
+        if (chair == null || referenceTransform == null)
+            return Vector3.zero;
+
+        Vector3 forward = referenceTransform.forward;
+        if (forward.sqrMagnitude < 0.0001f)
+            forward = Vector3.forward;
+
+        Vector3 worldOffset = chair.GetNpcOffset()
+            + Vector3.up * -0.55f
+            + forward * -0.27f
+            + (Vector3.up * 0.51f + forward * -0.12f) * (1f - avatarSizeScale);
+        return Quaternion.Inverse(Quaternion.LookRotation(forward, Vector3.up)) * worldOffset;
+    }
+
+    public static void SendAnimationEvent(int netId, NpcAnimEventKind kind, int intArg = 0, float floatArg1 = 0f, float floatArg2 = 0f, float floatArg3 = 0f)
     {
         if (!NetworkManager.IsConnected || !StageOwnershipManager.IsLocalStageOwner)
             return;
@@ -435,6 +614,7 @@ public static class NpcSyncManager
             IntArg = intArg,
             FloatArg1 = floatArg1,
             FloatArg2 = floatArg2,
+            FloatArg3 = floatArg3,
         }.Send();
     }
 
@@ -506,6 +686,9 @@ public static class NpcSyncManager
             IsInConbiniArea = inConbiniArea,
             IsInConbiniRegiWait = inConbiniWait,
             IsFadeOutStarted = npc.npcFadeOutState != null && sm != null && sm.CurrentState == NpcStateModel.State.FadeOut,
+            IsSit = sm != null && sm.IsSit,
+            ChairActionType = sm != null ? (byte)sm.CurrentChairActionType : (byte)0,
+            AvatarLocalPosition = av != null && av.transform != null ? av.transform.localPosition : Vector3.zero,
         };
     }
 
@@ -772,24 +955,26 @@ public static class NpcSyncManager
                 }
                 break;
 
+            case NpcAnimEventKind.ChairSitDown:
+            {
+                var actionType = (NpcChairSubState.ChairActionType)packet.IntArg;
+                var localOffset = new Vector3(packet.FloatArg1, packet.FloatArg2, packet.FloatArg3);
+                ApplyRemoteChairSitDown(npc, tracked, actionType, localOffset);
+                break;
+            }
+
             case NpcAnimEventKind.ChairAction:
-                if (sm != null)
-                    sm.CurrentChairActionType = (ExposureUnnoticed2.Object3D.NPC.Script.State.NpcChairSubState.ChairActionType)packet.IntArg;
-                if (anim != null)
-                {
-                    switch ((ExposureUnnoticed2.Object3D.NPC.Script.State.NpcChairSubState.ChairActionType)packet.IntArg)
-                    {
-                        case ExposureUnnoticed2.Object3D.NPC.Script.State.NpcChairSubState.ChairActionType.Sleep:
-                            anim.SetSitSleep();
-                            break;
-                        case ExposureUnnoticed2.Object3D.NPC.Script.State.NpcChairSubState.ChairActionType.Book:
-                            anim.SetSitBook();
-                            break;
-                        case ExposureUnnoticed2.Object3D.NPC.Script.State.NpcChairSubState.ChairActionType.Smartphone:
-                            anim.SetSitSumaho();
-                            break;
-                    }
-                }
+            {
+                var actionType = (NpcChairSubState.ChairActionType)packet.IntArg;
+                Vector3? localOffset = (packet.FloatArg1 != 0f || packet.FloatArg2 != 0f || packet.FloatArg3 != 0f)
+                    ? new Vector3(packet.FloatArg1, packet.FloatArg2, packet.FloatArg3)
+                    : null;
+                ApplyRemoteChairAction(npc, tracked, actionType, localOffset);
+                break;
+            }
+
+            case NpcAnimEventKind.ChairStandUp:
+                ResetSitPresentation(npc, clearTargetAvatarLocalPos: false, triggerStandUpAnim: true);
                 break;
 
             case NpcAnimEventKind.ConbiniScanner:
@@ -830,6 +1015,9 @@ public static class NpcSyncManager
             SpawnData = data,
             TargetPosition = data.Position,
             TargetRotationY = data.RotationY,
+            TargetAvatarLocalPosition = data.IsSit && data.FixedType == NpcStateModel.FixedType.None
+                ? data.AvatarLocalPosition
+                : Vector3.zero,
             HasMotionSample = true,
             LastPacketTime = Time.unscaledTime,
         };
@@ -882,11 +1070,142 @@ public static class NpcSyncManager
             DisableNavAgentSafely(nca?.NavAgent);
         }
 
+        if (data.IsSit && data.FixedType == NpcStateModel.FixedType.None && _ptrToTracked.TryGetValue(npc.Pointer, out var sitTracked))
+        {
+            var actionType = (NpcChairSubState.ChairActionType)data.ChairActionType;
+            ApplyRemoteChairSitDown(npc, sitTracked, actionType, data.AvatarLocalPosition, snapAvatarOffset: true);
+            ApplyRemoteChairAction(npc, sitTracked, actionType, data.AvatarLocalPosition, snapAvatarOffset: true);
+        }
+
         if (data.IsConbiniClerk)
         {
             var conbini = StagePlopRegistry.Conbinis.Count > 0 ? StagePlopRegistry.Conbinis[0] : null;
             if (conbini != null)
                 conbini.conbiniNpc = npc;
+        }
+    }
+
+    private static void ApplyRemoteChairSitDown(
+        NpcController npc,
+        TrackedNpc tracked,
+        NpcChairSubState.ChairActionType actionType,
+        Vector3 targetLocalPos,
+        bool snapAvatarOffset = false)
+    {
+        var nca = npc.Nca;
+        var sm = nca?.StateModel;
+        var anim = nca?.NpcAnimationManager;
+        if (sm != null)
+        {
+            sm.IsSit = true;
+            sm.CurrentChairActionType = actionType;
+        }
+
+        SetCapsuleColliderSit(nca, isSitting: true);
+        anim?.SetIsSit(true);
+        anim?.SetChairSitDown();
+
+        tracked.TargetAvatarLocalPosition = targetLocalPos;
+        if (snapAvatarOffset && nca?.AvatarComponent?.transform != null)
+            nca.AvatarComponent.transform.localPosition = targetLocalPos;
+    }
+
+    private static void ApplyRemoteChairAction(
+        NpcController npc,
+        TrackedNpc tracked,
+        NpcChairSubState.ChairActionType actionType,
+        Vector3? targetLocalPos,
+        bool snapAvatarOffset = false)
+    {
+        var nca = npc.Nca;
+        var sm = nca?.StateModel;
+        var anim = nca?.NpcAnimationManager;
+        if (sm != null)
+        {
+            sm.IsSit = true;
+            sm.CurrentChairActionType = actionType;
+        }
+
+        SetCapsuleColliderSit(nca, isSitting: true);
+        if (anim != null)
+        {
+            anim.SetIsSit(true);
+            TriggerChairActionAnim(anim, actionType);
+        }
+
+        SetChairPropsActive(npc, sm, actionType);
+
+        if (targetLocalPos.HasValue)
+        {
+            tracked.TargetAvatarLocalPosition = targetLocalPos.Value;
+            if (snapAvatarOffset && nca?.AvatarComponent?.transform != null)
+                nca.AvatarComponent.transform.localPosition = targetLocalPos.Value;
+        }
+    }
+
+    private static void ResetSitPresentation(NpcController npc, bool clearTargetAvatarLocalPos, bool triggerStandUpAnim)
+    {
+        var nca = npc.Nca;
+        var sm = nca?.StateModel;
+        var anim = nca?.NpcAnimationManager;
+
+        if (sm != null)
+        {
+            sm.IsSit = false;
+            sm.CurrentChairActionType = NpcChairSubState.ChairActionType.None;
+        }
+
+        SetCapsuleColliderSit(nca, isSitting: false);
+        SetChairPropsActive(npc, sm, NpcChairSubState.ChairActionType.None);
+        if (anim != null)
+        {
+            anim.SetIsSit(false);
+            if (triggerStandUpAnim)
+                anim.SetChairStandUp();
+        }
+
+        if (clearTargetAvatarLocalPos && _ptrToTracked.TryGetValue(npc.Pointer, out var tracked))
+            tracked.TargetAvatarLocalPosition = Vector3.zero;
+    }
+
+    private static void SetCapsuleColliderSit(NpcComponentAccessor? nca, bool isSitting)
+    {
+        var col = nca?.CapsuleCollider;
+        if (col == null)
+            return;
+
+        var center = col.center;
+        col.center = new Vector3(center.x, center.y, isSitting ? -0.35f : 0f);
+    }
+
+    private static void SetChairPropsActive(NpcController npc, NpcStateModel? sm, NpcChairSubState.ChairActionType actionType)
+    {
+        var nc = npc.NpcComponent;
+        if (nc == null)
+            return;
+
+        if (nc.Book != null)
+            nc.Book.gameObject.SetActive(actionType == NpcChairSubState.ChairActionType.Book);
+        if (nc.Smartphone != null)
+        {
+            bool walkSmartphone = sm != null && !sm.IsSit && sm.CurrentState == NpcStateModel.State.Idle && sm.isSumahoWalk;
+            nc.Smartphone.gameObject.SetActive(actionType == NpcChairSubState.ChairActionType.Smartphone || walkSmartphone);
+        }
+    }
+
+    private static void TriggerChairActionAnim(NpcAnimationManager anim, NpcChairSubState.ChairActionType actionType)
+    {
+        switch (actionType)
+        {
+            case NpcChairSubState.ChairActionType.Sleep:
+                anim.SetSitSleep();
+                break;
+            case NpcChairSubState.ChairActionType.Book:
+                anim.SetSitBook();
+                break;
+            case NpcChairSubState.ChairActionType.Smartphone:
+                anim.SetSitSumaho();
+                break;
         }
     }
 
@@ -898,6 +1217,8 @@ public static class NpcSyncManager
         try
         {
             npc.ChangeState(state);
+            if (state != NpcStateModel.State.Interact && (npc.Nca?.StateModel?.CurrentFixedType ?? NpcStateModel.FixedType.None) == NpcStateModel.FixedType.None)
+                ResetSitPresentation(npc, clearTargetAvatarLocalPos: true, triggerStandUpAnim: false);
         }
         catch (Exception ex)
         {
@@ -987,6 +1308,31 @@ public static class NpcSyncManager
             Quaternion currentRot = tr.rotation;
             Quaternion targetRot = Quaternion.Euler(0f, tracked.TargetRotationY, 0f);
             tr.rotation = Quaternion.Slerp(currentRot, targetRot, rotLerp);
+
+            var nca = tracked.Controller.Nca;
+            var sm = nca?.StateModel;
+            if (sm == null || sm.CurrentFixedType == NpcStateModel.FixedType.None)
+            {
+                var avTransform = nca?.AvatarComponent?.transform;
+                if (avTransform != null)
+                {
+                    Vector3 targetLocalPos = tracked.TargetAvatarLocalPosition;
+                    if ((targetLocalPos - avTransform.localPosition).sqrMagnitude > 0.00001f)
+                    {
+                        float seatLerp = 1f - Mathf.Exp(-6.5f * dt);
+                        avTransform.localPosition = Vector3.Lerp(avTransform.localPosition, targetLocalPos, seatLerp);
+                    }
+                    else if (avTransform.localPosition != targetLocalPos)
+                    {
+                        avTransform.localPosition = targetLocalPos;
+                    }
+                }
+            }
+
+            // Guard against NpcController.<Initialize>b__50_0's 3-frame delayed speed.Target = 1f on stationary replicas
+            var anim = nca?.NpcAnimationManager;
+            if (tracked.TargetMoveSpeed <= 0.01f && anim?.speed != null && anim.speed.Target > 0.01f)
+                anim.SetSpeed(0f);
         }
     }
 
@@ -1095,6 +1441,7 @@ public static class NpcSyncManager
                     sm.HasInteractToken = false;
                     sm.CurrentRouteInteractType = default;
                     sm.IsComeBackInteractFromFoundStranger = false;
+                    ResetSitPresentation(npc, clearTargetAvatarLocalPos: true, triggerStandUpAnim: false);
                 }
 
                 ActivateNavAgentForOwner(npc, nca, sm);

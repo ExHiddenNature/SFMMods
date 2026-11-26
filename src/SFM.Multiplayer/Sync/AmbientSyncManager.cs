@@ -253,6 +253,28 @@ public static class AmbientSyncManager
         }.Send();
     }
 
+    public static void SyncOccupiedChairsFromScene()
+    {
+        if (!NetworkManager.IsConnected || IsApplyingAmbientSync || !StageOwnershipManager.IsLocalStageOwner)
+            return;
+
+        var entries = new List<AmbientSitData>();
+        CollectOccupiedChairs(entries);
+        for (int i = 0; i < entries.Count; i++)
+        {
+            var entry = entries[i];
+            new PacketAmbientEvent
+            {
+                Stage = StageOwnershipManager.CurrentStage,
+                Epoch = StageOwnershipManager.CurrentEpoch,
+                Kind = AmbientEventKind.SitSpawn,
+                PlopIndex = entry.PlopIndex,
+                NpcIdA = entry.NpcNetId,
+                SubAction = entry.ChairActionType,
+            }.Send();
+        }
+    }
+
     public static void OnSitNpcSpawned(ChairSitController chair, NpcController npc)
     {
         if (!NetworkManager.IsConnected || IsApplyingAmbientSync || !StageOwnershipManager.IsLocalStageOwner)
@@ -525,6 +547,9 @@ public static class AmbientSyncManager
             });
         }
 
+        // 4. Occupied sit benches
+        CollectOccupiedChairs(snapshot.SitEntries);
+
         snapshot.Send();
     }
 
@@ -598,6 +623,12 @@ public static class AmbientSyncManager
                     if (el != null && f.IntArg != el.CurrentFloor)
                         el.OnPressFloor(f.IntArg);
                 }
+            }
+
+            for (int i = 0; i < packet.SitEntries.Count; i++)
+            {
+                var sit = packet.SitEntries[i];
+                ApplyChairOccupied(sit.PlopIndex);
             }
         }
         finally
@@ -678,6 +709,12 @@ public static class AmbientSyncManager
                             model.Npc2?.Nca?.NpcAnimationManager?.SetNpcTalk(packet.BoolArg ? 2 : 1);
                         }
                     }
+                    break;
+                }
+
+                case AmbientEventKind.SitSpawn:
+                {
+                    ApplyChairOccupied(packet.PlopIndex);
                     break;
                 }
             }
@@ -825,6 +862,76 @@ public static class AmbientSyncManager
         _carPtrToNetId[car.Pointer] = carNetId;
         if (carNetId >= _nextCarNetId)
             _nextCarNetId = carNetId + 1;
+    }
+
+    private static void CollectOccupiedChairs(List<AmbientSitData> output)
+    {
+        var chairs = StagePlopRegistry.Chairs;
+        if (chairs.Count == 0)
+            return;
+
+        var existList = NpcManager.Instance?.ExistNpcList;
+        for (int i = 0; i < chairs.Count; i++)
+        {
+            var chair = chairs[i];
+            if (chair == null || chair.remainTokenCount > 0)
+                continue;
+
+            int matchedNpcId = 0;
+            byte chairAction = 0;
+            if (existList != null)
+            {
+                Vector3 chairPos = chair.transform.position;
+                float bestDistSqr = 4f; // 2m threshold around bench seat
+                for (int j = 0; j < existList.Count; j++)
+                {
+                    var npc = existList[j];
+                    if (npc == null || !npc.IsAlive || npc.Transform == null)
+                        continue;
+
+                    var sm = npc.Nca?.StateModel;
+                    if (sm == null)
+                        continue;
+
+                    bool isSitNpc = sm.IsSit
+                        || (sm.CurrentFixedType >= NpcStateModel.FixedType.SitWork
+                            && sm.CurrentFixedType <= NpcStateModel.FixedType.SitSumaho);
+                    if (!isSitNpc)
+                        continue;
+
+                    float distSqr = (npc.Transform.position - chairPos).sqrMagnitude;
+                    if (distSqr < bestDistSqr && NpcSyncManager.TryGetNetId(npc, out int npcId))
+                    {
+                        bestDistSqr = distSqr;
+                        matchedNpcId = npcId;
+                        chairAction = (byte)sm.CurrentChairActionType;
+                    }
+                }
+            }
+
+            output.Add(new AmbientSitData
+            {
+                PlopIndex = i,
+                NpcNetId = matchedNpcId,
+                ChairActionType = chairAction,
+            });
+        }
+    }
+
+    private static void ApplyChairOccupied(int plopIndex)
+    {
+        var chair = StagePlopRegistry.GetChair(plopIndex);
+        if (chair == null)
+            return;
+
+        chair.remainTokenCount = 0;
+
+        var floorDict = SitNpcManager.Instance?.nonRouteTargetedChairFloorDict;
+        if (floorDict != null)
+        {
+            foreach (var list in floorDict.Values)
+                list?.Remove(chair);
+        }
     }
 
     private static void ApplyTalkPair(TalkNpcManager talkMgr, int pairIdx, NpcController npc1, NpcController npc2, bool reverse)
