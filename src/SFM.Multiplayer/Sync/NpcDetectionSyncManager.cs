@@ -1,13 +1,9 @@
 using System;
 using System.Collections.Generic;
-using ExposureUnnoticed2.Master.Action;
 using ExposureUnnoticed2.Master.Stage;
-using ExposureUnnoticed2.Object3D.Camera;
 using ExposureUnnoticed2.Object3D.NPC.Script;
 using ExposureUnnoticed2.Object3D.Player.Scripts;
-using ExposureUnnoticed2.ObjectUI.MissionFailedPanel;
 using ExposureUnnoticed2.Scripts.InGame;
-using ExposureUnnoticed2.Scripts.Sound;
 using SFM.Multiplayer.Attributes;
 using SFM.Multiplayer.Core;
 using SFM.Multiplayer.Networking;
@@ -44,10 +40,18 @@ public static class NpcDetectionSyncManager
         public float NextSendTime;
     }
 
+    private struct LocalCatchState
+    {
+        public float MarkedAt;
+        public float ExpiryTime;
+    }
+
     private const float LookAtRequestInterval = 0.14f;
     private const float LookAtBroadcastInterval = 0.12f;
     private const float LookAtRequestTtl = 0.45f;
     private const float TurnAroundCooldown = 1.25f;
+    private const float LocalCatchProtectWindow = 1.5f;
+    private const float LocalCatchTtl = 3.0f;
 
     // Stage Owner tracking: NetId -> (PeerId -> remote reaction state)
     private static readonly Dictionary<int, Dictionary<ulong, RemoteReactionState>> _remoteLookAtRequests = new();
@@ -58,7 +62,7 @@ public static class NpcDetectionSyncManager
     // Non-owner tracking + fallback LookAt target GameObjects
     private static readonly Dictionary<int, LocalSentLookAtState> _localSentLookAt = new();
     private static readonly Dictionary<int, Transform> _fallbackLookAtTargets = new();
-    private static readonly HashSet<IntPtr> _localFoundStrangerNpcs = new();
+    private static readonly Dictionary<IntPtr, LocalCatchState> _pendingLocalCatches = new();
 
     public static bool IsSuppressingLocalCatch { get; private set; }
     public static bool IsApplyingRemoteLookAt { get; private set; }
@@ -66,14 +70,57 @@ public static class NpcDetectionSyncManager
 
     public static void MarkLocalFoundStranger(NpcController? npc)
     {
-        if (npc != null && npc.Pointer != IntPtr.Zero)
-            _localFoundStrangerNpcs.Add(npc.Pointer);
+        if (npc == null || npc.Pointer == IntPtr.Zero)
+            return;
+
+        float now = Time.unscaledTime;
+        _pendingLocalCatches[npc.Pointer] = new LocalCatchState
+        {
+            MarkedAt = now,
+            ExpiryTime = now + LocalCatchTtl,
+        };
     }
 
     public static void UnmarkLocalFoundStranger(NpcController? npc)
     {
         if (npc != null && npc.Pointer != IntPtr.Zero)
-            _localFoundStrangerNpcs.Remove(npc.Pointer);
+            _pendingLocalCatches.Remove(npc.Pointer);
+    }
+
+    public static bool HasPendingLocalCatch(NpcController? npc)
+    {
+        if (npc == null || npc.Pointer == IntPtr.Zero)
+            return false;
+
+        if (!_pendingLocalCatches.TryGetValue(npc.Pointer, out var state))
+            return false;
+
+        if (Time.unscaledTime <= state.ExpiryTime)
+            return true;
+
+        _pendingLocalCatches.Remove(npc.Pointer);
+        return false;
+    }
+
+    public static bool ShouldProtectLocalCatchFromState(NpcController? npc, NpcStateModel.State incomingState)
+    {
+        if (npc == null || npc.Pointer == IntPtr.Zero)
+            return false;
+
+        if (!_pendingLocalCatches.TryGetValue(npc.Pointer, out var state))
+            return false;
+
+        float now = Time.unscaledTime;
+        if (now > state.ExpiryTime)
+        {
+            _pendingLocalCatches.Remove(npc.Pointer);
+            return false;
+        }
+
+        // Preserve local pending catches when the Stage Owner echoes FoundStranger back,
+        // and shield the 0.6s OnAnimBaretaSound countdown from in-flight pre-catch StateBatch frames.
+        return incomingState == NpcStateModel.State.FoundStranger
+            || now <= state.MarkedAt + LocalCatchProtectWindow;
     }
 
     public static bool ConsumeLocalFoundStranger(NpcController? npc)
@@ -81,12 +128,15 @@ public static class NpcDetectionSyncManager
         if (npc == null || npc.Pointer == IntPtr.Zero)
             return false;
 
-        return _localFoundStrangerNpcs.Remove(npc.Pointer);
+        if (!_pendingLocalCatches.Remove(npc.Pointer, out var state))
+            return false;
+
+        return Time.unscaledTime <= state.ExpiryTime;
     }
 
     public static void ClearLocalFoundStrangerNpcs()
     {
-        _localFoundStrangerNpcs.Clear();
+        _pendingLocalCatches.Clear();
     }
 
     public static void ClearStageState()
@@ -96,7 +146,7 @@ public static class NpcDetectionSyncManager
         _foundStrangerTarget.Clear();
         _turnAroundCooldowns.Clear();
         _localSentLookAt.Clear();
-        _localFoundStrangerNpcs.Clear();
+        _pendingLocalCatches.Clear();
 
         foreach (var tr in _fallbackLookAtTargets.Values)
         {
@@ -250,177 +300,20 @@ public static class NpcDetectionSyncManager
         }.Send();
     }
 
-    public static bool RecoverLocalPlayerToApart(MissionFailedPanelView panel)
+    public static void PrepareForReturnHome()
     {
-        var inGame = InGameManager.Instance;
-        var player = PlayerController.Instance;
-        if (inGame == null || inGame.StageTransController == null || player == null)
-            return false;
+        ClearLocalFoundStrangerNpcs();
 
-        try
+        if (NetworkManager.IsConnected && NetworkManager.IsHandshakeComplete)
         {
-            ClearLocalFoundStrangerNpcs();
-            ResetGameOverControllerState();
-
-            DroppedItemManager.Instance?.CollectAll();
-            TemporaryInGameState.IsCollectDropItem = true;
-
-            try
+            new PacketNpcCaughtNotify
             {
-                UiSoundPlayer.Instance?.FadeStop(0.5f);
-            }
-            catch
-            {
-                // Ignore optional audio helper mismatches cleanly
-            }
-
-            // Use Residence -> Apart portal metadata so StageController.GetSpawnPoint resolves cleanly
-            inGame.StageTransController.LastPortalId = 0;
-
-            Action onPureBlack = () =>
-            {
-                try
-                {
-                    ClearLocalFoundStrangerNpcs();
-                    ResetGameOverControllerState();
-
-                    if (inGame.TempInGameState != null)
-                        inGame.TempInGameState.IsGameOver = false;
-
-                    var gameData = GameState.GameStateData;
-                    if (gameData != null)
-                    {
-                        if (gameData.PlayerLife <= 0)
-                            gameData.PlayerLife = Math.Max(gameData.PlayerMaxLife, 1);
-                        if (gameData.PlayerMental <= 0f)
-                            gameData.PlayerMental = 100f;
-                    }
-
-                    ResetLocalPlayerAfterGameOver(player);
-
-                    if (panel != null && panel.gameObject != null)
-                        UnityEngine.Object.Destroy(panel.gameObject);
-
-                    if (NetworkManager.IsConnected && NetworkManager.IsHandshakeComplete)
-                    {
-                        new PacketNpcCaughtNotify
-                        {
-                            PeerId = NetworkManager.LocalPeerId,
-                            Stage = StageType.Apart,
-                            NetId = 0,
-                            IsCleared = true,
-                        }.Send();
-                    }
-                }
-                catch (Exception innerEx)
-                {
-                    Plugin.Log.LogError($"[NpcDetection] Error resetting caught state: {innerEx}");
-                }
-            };
-
-            Action onStartFadeIn = () =>
-            {
-                try
-                {
-                    ResetGameOverControllerState();
-                    WarpToApartSpawnPoint(inGame, player);
-                    ResetLocalPlayerAfterGameOver(player);
-                    UnityEngine.Object.FindObjectOfType<TPCameraController>()?.ResetToPlayerDirect();
-                }
-                catch (Exception fadeEx)
-                {
-                    Plugin.Log.LogError($"[NpcDetection] Error finalizing Apart spawn recovery: {fadeEx}");
-                }
-            };
-
-            inGame.StageTransController.TransStage(
-                StageType.Residence,
-                StageType.Apart,
-                onStartFadeIn,
-                0.15f,
-                onPureBlack);
-
-            return true;
+                PeerId = NetworkManager.LocalPeerId,
+                Stage = StageType.Apart,
+                NetId = 0,
+                IsCleared = true,
+            }.Send();
         }
-        catch (Exception ex)
-        {
-            Plugin.Log.LogError($"[NpcDetection] Failed recovering player to Apart: {ex}");
-            return false;
-        }
-    }
-
-    private static void ResetGameOverControllerState()
-    {
-        var gameOver = UnityEngine.Object.FindObjectOfType<GameOverController>();
-        if (gameOver == null)
-            return;
-
-        gameOver.currentState = 0;
-        gameOver.blend1 = 0f;
-        if (gameOver.animator != null)
-        {
-            gameOver.animator.Rebind();
-            gameOver.animator.Update(0f);
-        }
-    }
-
-    private static void ResetLocalPlayerAfterGameOver(PlayerController player)
-    {
-        var pca = player.Pca;
-        if (pca != null)
-        {
-            if (pca.PlayerBaretaState != null)
-                pca.PlayerBaretaState.FoundNpc = null;
-
-            if (pca.PlayerState != null)
-                pca.PlayerState.TransAction = (ActionType)(-1);
-
-            if (pca.PlayerAction != null)
-            {
-                pca.PlayerAction.IsAlreadyChangeActionThisFrame = false;
-                pca.PlayerAction.ChangeAction((ActionType)(-1));
-            }
-
-            pca.LookAtController?.DisableAll();
-            pca.PlayerAnimationManager?.SetStrafe(false, false, 0f, 0f);
-            pca.PlayerAnimationManager?.SetBareta(false);
-            pca.PlayerAnimationManager?.SetBaretaFace(false);
-
-            if (pca.Animator != null)
-            {
-                pca.Animator.speed = 1f;
-                pca.Animator.Rebind();
-                pca.Animator.Update(0f);
-            }
-        }
-
-        player.ChangeState(PlayerStateModel.PlayerState.Idle);
-    }
-
-    private static void WarpToApartSpawnPoint(InGameManager inGame, PlayerController player)
-    {
-        var portals = inGame.CurrentStageController?.PortalManager?.Portals;
-        if (portals == null || portals.Length == 0)
-            return;
-
-        Transform? fallbackSpawn = null;
-        for (int i = 0; i < portals.Length; i++)
-        {
-            var portal = portals[i];
-            if (portal == null || portal.SpawnPoint == null)
-                continue;
-
-            if (portal.stageType == StageType.Residence)
-            {
-                player.Warp(portal.SpawnPoint.position, portal.SpawnPoint.rotation);
-                return;
-            }
-
-            fallbackSpawn ??= portal.SpawnPoint;
-        }
-
-        if (fallbackSpawn != null)
-            player.Warp(fallbackSpawn.position, fallbackSpawn.rotation);
     }
 
     [PacketListener(PacketTarget.Both, PacketFlags.None)]
@@ -495,7 +388,6 @@ public static class NpcDetectionSyncManager
             case NpcReactionKind.FoundStranger:
             {
                 _foundStrangerTarget[packet.NetId] = (requester, Time.unscaledTime + 3.2f);
-                UnmarkLocalFoundStranger(npc);
                 var sm = npc.Nca?.StateModel;
                 if (sm != null && sm.CurrentState != NpcStateModel.State.FoundStranger)
                 {

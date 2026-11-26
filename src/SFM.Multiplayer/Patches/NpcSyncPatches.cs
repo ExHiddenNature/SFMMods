@@ -197,8 +197,11 @@ public static class NpcSyncPatches
 
         if (NpcSyncManager.IsApplyingRemoteState || NpcDetectionSyncManager.IsSuppressingLocalCatch)
         {
-            if (nextState == NpcStateModel.State.FoundStranger)
+            if (nextState == NpcStateModel.State.FoundStranger
+                && !NpcDetectionSyncManager.HasPendingLocalCatch(__instance))
+            {
                 NpcDetectionSyncManager.UnmarkLocalFoundStranger(__instance);
+            }
             return true;
         }
 
@@ -585,12 +588,14 @@ public static class NpcSyncPatches
 
     [HarmonyPatch(typeof(MissionFailedPanelView), nameof(MissionFailedPanelView.OnClickLoad))]
     [HarmonyPrefix]
-    public static bool MissionFailedPanelView_OnClickLoad_Prefix(MissionFailedPanelView __instance)
+    public static bool MissionFailedPanelView_OnClickLoad_Prefix()
     {
-        if (!NetworkManager.IsConnected)
-            return true;
+        if (NetworkManager.IsConnected)
+            NpcDetectionSyncManager.PrepareForReturnHome();
 
-        return !NpcDetectionSyncManager.RecoverLocalPlayerToApart(__instance);
+        // Let vanilla MissionFailedPanelView.OnClickLoad run (ExitInGameEvent -> SpringboardLoadEmpty)
+        // so GameOverController, camera culling mask, and player locomotion reset cleanly via scene reload.
+        return true;
     }
 
     // -------------------------------------------------------------------------

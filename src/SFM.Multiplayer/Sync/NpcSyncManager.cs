@@ -702,8 +702,13 @@ public static class NpcSyncManager
 
             var npc = tracked.Controller;
             var sm = npc.Nca?.StateModel;
-            if (sm != null && sm.CurrentState != (NpcStateModel.State)entry.State)
-                ApplyRemoteStateChange(npc, (NpcStateModel.State)entry.State);
+            var incomingState = (NpcStateModel.State)entry.State;
+            if (sm != null
+                && sm.CurrentState != incomingState
+                && !NpcDetectionSyncManager.ShouldProtectLocalCatchFromState(npc, incomingState))
+            {
+                ApplyRemoteStateChange(npc, incomingState);
+            }
 
             var anim = npc.Nca?.NpcAnimationManager;
             if (anim != null)
@@ -752,11 +757,15 @@ public static class NpcSyncManager
         switch (packet.EventKind)
         {
             case NpcAnimEventKind.StateChanged:
-                ApplyRemoteStateChange(npc, (NpcStateModel.State)packet.IntArg);
+            {
+                var incomingState = (NpcStateModel.State)packet.IntArg;
+                if (!NpcDetectionSyncManager.ShouldProtectLocalCatchFromState(npc, incomingState))
+                    ApplyRemoteStateChange(npc, incomingState);
                 break;
+            }
 
             case NpcAnimEventKind.StaggerTrigger:
-                if (anim != null)
+                if (anim != null && !NpcDetectionSyncManager.ShouldProtectLocalCatchFromState(npc, NpcStateModel.State.Stagger))
                 {
                     ApplyRemoteStateChange(npc, NpcStateModel.State.Stagger);
                     anim.SetStagger(new Vector3(packet.FloatArg1, 0f, packet.FloatArg2));
@@ -883,7 +892,8 @@ public static class NpcSyncManager
 
     private static void ApplyRemoteStateChange(NpcController npc, NpcStateModel.State state)
     {
-        NpcDetectionSyncManager.UnmarkLocalFoundStranger(npc);
+        if (state != NpcStateModel.State.FoundStranger || !NpcDetectionSyncManager.HasPendingLocalCatch(npc))
+            NpcDetectionSyncManager.UnmarkLocalFoundStranger(npc);
         IsApplyingRemoteState = true;
         try
         {
