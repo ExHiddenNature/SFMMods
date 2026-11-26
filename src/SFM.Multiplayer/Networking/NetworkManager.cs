@@ -315,6 +315,7 @@ public static class NetworkManager
             oldStage = peer.CurrentStage;
             Peers.Remove(peerId);
             RemotePlayerManager.OnPeerRemoved(peerId);
+            AmbientSyncManager.OnPeerLeftCurrentStage(peerId);
         }
 
         if (IsHost)
@@ -689,6 +690,7 @@ public static class NetworkManager
             Peers.Remove(packet.PeerId);
             Plugin.Log.LogInfo($"[NetworkManager] Remote peer left: {peer.PlayerName} (ID: {packet.PeerId}). Reason: {packet.Reason}");
             RemotePlayerManager.OnPeerRemoved(packet.PeerId);
+            AmbientSyncManager.OnPeerLeftCurrentStage(packet.PeerId);
         }
     }
 
@@ -701,6 +703,9 @@ public static class NetworkManager
             peer.CurrentStage = packet.Stage;
             Plugin.Log.LogInfo($"[NetworkManager] Peer '{peer.PlayerName}' ({packet.PeerId}) moved to stage {packet.Stage}");
             RemotePlayerManager.OnPeerStageChanged(packet.PeerId, packet.Stage);
+
+            if (packet.Stage != StageOwnershipManager.CurrentStage)
+                AmbientSyncManager.OnPeerLeftCurrentStage(packet.PeerId);
 
             if (IsHost && !peer.IsLocal)
             {

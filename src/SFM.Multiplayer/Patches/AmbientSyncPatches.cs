@@ -8,6 +8,9 @@ using ExposureUnnoticed2.Object3D.ScenePlops.PinponDoor;
 using ExposureUnnoticed2.Object3D.ScenePlops.TalkPoint;
 using ExposureUnnoticed2.Object3D.ScenePlops.Toilet;
 using ExposureUnnoticed2.Object3D.ScenePlops.WasherMachine;
+using ExposureUnnoticed2.ObjectUI.InGame.MessagePanel;
+using ExposureUnnoticed2.Scripts.InGame.SceneProcessManager;
+using ExposureUnnoticed2.Scripts.Sound;
 using HarmonyLib;
 using SFM.Multiplayer.Core;
 using SFM.Multiplayer.Networking;
@@ -211,20 +214,136 @@ public static class AmbientSyncPatches
             AmbientSyncManager.BroadcastToiletFlush(__instance);
     }
 
+    [HarmonyPatch(typeof(WasherMachineController), nameof(WasherMachineController.OnInteract))]
+    [HarmonyPrefix]
+    public static bool WasherMachineController_OnInteract_Prefix(WasherMachineController __instance)
+    {
+        if (__instance != null && AmbientSyncManager.IsWasherOccupiedByRemotePlayer(__instance))
+        {
+            MessagePanelView.AddMessage("Another player is using this washing machine.", MessagePanelView.MessageType.Caution);
+            return false;
+        }
+
+        return true;
+    }
+
+    [HarmonyPatch(typeof(WasherMachineController), nameof(WasherMachineController.StartWash))]
+    [HarmonyPrefix]
+    public static bool WasherMachineController_StartWash_Prefix(WasherMachineController __instance, bool byNpc, out bool __state)
+    {
+        __state = __instance != null && __instance.IsUseByPlayer;
+
+        if (__instance != null && !byNpc && !AmbientSyncManager.IsApplyingFacilitySync
+            && AmbientSyncManager.IsWasherOccupiedByRemotePlayer(__instance))
+        {
+            return false;
+        }
+
+        return true;
+    }
+
     [HarmonyPatch(typeof(WasherMachineController), nameof(WasherMachineController.StartWash))]
     [HarmonyPostfix]
-    public static void WasherMachineController_StartWash_Postfix(WasherMachineController __instance, int useTime, bool byNpc)
+    public static void WasherMachineController_StartWash_Postfix(WasherMachineController __instance, int useTime, bool byNpc, bool __state)
     {
-        if (__instance != null)
-            AmbientSyncManager.BroadcastWasherStart(__instance, useTime, byNpc);
+        if (__instance == null || AmbientSyncManager.IsApplyingFacilitySync)
+            return;
+
+        if (byNpc)
+        {
+            if (!StageOwnershipManager.ShouldSuppressLocalSimulation)
+                AmbientSyncManager.BroadcastWasherStart(__instance, useTime, true);
+            return;
+        }
+
+        if (!__state && __instance.IsUseByPlayer)
+            AmbientSyncManager.BroadcastWasherStart(__instance, useTime, false);
+    }
+
+    [HarmonyPatch(typeof(WasherMachineController), nameof(WasherMachineController.TakeClothes))]
+    [HarmonyPrefix]
+    public static bool WasherMachineController_TakeClothes_Prefix(WasherMachineController __instance, bool isByNpc)
+    {
+        if (__instance != null && !isByNpc && !AmbientSyncManager.IsApplyingFacilitySync
+            && AmbientSyncManager.IsWasherOccupiedByRemotePlayer(__instance))
+        {
+            return false;
+        }
+
+        return true;
     }
 
     [HarmonyPatch(typeof(WasherMachineController), nameof(WasherMachineController.TakeClothes))]
     [HarmonyPostfix]
     public static void WasherMachineController_TakeClothes_Postfix(WasherMachineController __instance, bool isByNpc)
     {
-        if (__instance != null)
+        if (__instance == null || AmbientSyncManager.IsApplyingFacilitySync)
+            return;
+
+        if (!isByNpc || !StageOwnershipManager.ShouldSuppressLocalSimulation)
             AmbientSyncManager.BroadcastWasherTake(__instance, isByNpc);
+    }
+
+    [HarmonyPatch(typeof(WasherMachineController), nameof(WasherMachineController.OnPlaySe))]
+    [HarmonyPostfix]
+    public static void WasherMachineController_OnPlaySe_Postfix(WasherMachineController __instance, InGameSoundManager.SeType type)
+    {
+        if (__instance != null && type == InGameSoundManager.SeType.WasherStart)
+            AmbientSyncManager.ApplyPendingSnapshotWashTimeIfAny(__instance);
+    }
+
+    [HarmonyPatch(typeof(WasherMachineController), nameof(WasherMachineController.OnAnimEndTake))]
+    [HarmonyPostfix]
+    public static void WasherMachineController_OnAnimEndTake_Postfix(WasherMachineController __instance)
+    {
+        if (__instance != null)
+            AmbientSyncManager.OnWasherCleared(__instance);
+    }
+
+    [HarmonyPatch(typeof(WasherMachineController), nameof(WasherMachineController.OnChangeTime))]
+    [HarmonyPostfix]
+    public static void WasherMachineController_OnChangeTime_Postfix(WasherMachineController __instance)
+    {
+        if (__instance != null)
+            AmbientSyncManager.OnWasherCleared(__instance);
+    }
+
+    [HarmonyPatch(typeof(WasherMachineController), nameof(WasherMachineController.ReleaseByNpc))]
+    [HarmonyPostfix]
+    public static void WasherMachineController_ReleaseByNpc_Postfix(WasherMachineController __instance)
+    {
+        if (__instance != null && !AmbientSyncManager.IsApplyingFacilitySync && !StageOwnershipManager.ShouldSuppressLocalSimulation)
+            AmbientSyncManager.BroadcastWasherNpcReserve(__instance, false);
+    }
+
+    [HarmonyPatch(typeof(LaundryManager), nameof(LaundryManager.TryGetNpcToken))]
+    [HarmonyPrefix]
+    public static bool LaundryManager_TryGetNpcToken_Prefix(LaundryManager __instance, ref bool __result)
+    {
+        if (__instance == null || StageOwnershipManager.ShouldSuppressLocalSimulation)
+            return true;
+
+        var list = __instance.nonNpcTargetWasherList;
+        if (list == null)
+            return true;
+
+        for (int i = 0; i < list.Count; i++)
+        {
+            var w = list[i];
+            if (w != null && !w.IsUseByNpc && !w.IsUseByPlayer && !AmbientSyncManager.IsWasherOccupiedByRemotePlayer(w))
+                return true;
+        }
+
+        __result = false;
+        return false;
+    }
+
+    [HarmonyPatch(typeof(LaundryManager), nameof(LaundryManager.PublishEmptyWasher))]
+    [HarmonyPostfix]
+    public static void LaundryManager_PublishEmptyWasher_Postfix(WasherMachineController __result)
+    {
+        if (__result != null && !AmbientSyncManager.IsApplyingFacilitySync && !StageOwnershipManager.ShouldSuppressLocalSimulation)
+            AmbientSyncManager.BroadcastWasherNpcReserve(__result, true);
     }
 
     [HarmonyPatch(typeof(ConbiniController), nameof(ConbiniController.Spawn))]

@@ -13,6 +13,7 @@ using ExposureUnnoticed2.Object3D.ScenePlops.TalkPoint;
 using ExposureUnnoticed2.Object3D.ScenePlops.Toilet;
 using ExposureUnnoticed2.Object3D.ScenePlops.WasherMachine;
 using ExposureUnnoticed2.Scripts.InGame;
+using ExposureUnnoticed2.Scripts.InGame.SceneProcessManager;
 using SFM.Multiplayer.Attributes;
 using SFM.Multiplayer.Core;
 using SFM.Multiplayer.Networking;
@@ -35,6 +36,7 @@ public static class AmbientSyncManager
 
     private const byte WasherActionStart = 0;
     private const byte WasherActionTake = 1;
+    private const byte WasherActionNpcReserve = 2;
 
     private const byte ElevatorActionOpenClose = 0;
     private const byte ElevatorActionPressFloor = 1;
@@ -45,6 +47,8 @@ public static class AmbientSyncManager
 
     private static readonly Dictionary<int, NpcCarController> _netIdToCar = new();
     private static readonly Dictionary<IntPtr, int> _carPtrToNetId = new();
+    private static readonly Dictionary<int, ulong> _remoteWasherOwners = new();
+    private static readonly Dictionary<IntPtr, float> _pendingSnapshotWashTimes = new();
     private static int _nextCarNetId = 1;
 
     public static bool IsApplyingFacilitySync { get; private set; }
@@ -86,6 +90,8 @@ public static class AmbientSyncManager
 
         _netIdToCar.Clear();
         _carPtrToNetId.Clear();
+        _remoteWasherOwners.Clear();
+        _pendingSnapshotWashTimes.Clear();
         _nextCarNetId = 1;
         IsApplyingFacilitySync = false;
         IsApplyingAmbientSync = false;
@@ -376,6 +382,18 @@ public static class AmbientSyncManager
         SendFacilityPacket(FacilityKind.WasherMachine, idx, WasherActionTake, 0, 0f, isByNpc);
     }
 
+    public static void BroadcastWasherNpcReserve(WasherMachineController washer, bool reserved)
+    {
+        if (!ShouldBroadcastFacility() || StageOwnershipManager.ShouldSuppressLocalSimulation)
+            return;
+
+        int idx = StagePlopRegistry.GetIndex(washer);
+        if (idx < 0)
+            return;
+
+        SendFacilityPacket(FacilityKind.WasherMachine, idx, WasherActionNpcReserve, 0, 0f, reserved);
+    }
+
     public static void BroadcastConbiniEvent(ConbiniController conbini, bool isRegiEnd)
     {
         if (!ShouldBroadcastFacility())
@@ -522,14 +540,19 @@ public static class AmbientSyncManager
         {
             var w = washers[i];
             if (w == null) continue;
+            ulong ownerPeerId = w.IsUseByPlayer
+                ? NetworkManager.LocalPeerId
+                : (_remoteWasherOwners.TryGetValue(i, out ulong remoteOwner) ? remoteOwner : 0UL);
             snapshot.Facilities.Add(new FacilityStateData
             {
                 Kind = FacilityKind.WasherMachine,
                 PlopIndex = i,
                 StateByte = (byte)w.CurrentState,
                 BoolArg1 = w.IsUseByNpc,
+                BoolArg2 = ownerPeerId != 0,
                 IntArg = w.useTime,
                 FloatArg = w.remainWashTime,
+                OwnerPeerId = ownerPeerId,
             });
         }
 
@@ -611,11 +634,8 @@ public static class AmbientSyncManager
                 else if (f.Kind == FacilityKind.WasherMachine)
                 {
                     var washer = StagePlopRegistry.GetWasher(f.PlopIndex);
-                    if (washer != null && (WasherMachineController.State)f.StateByte == WasherMachineController.State.Washing)
-                    {
-                        washer.StartWash(f.IntArg, f.BoolArg1);
-                        washer.remainWashTime = f.FloatArg;
-                    }
+                    if (washer != null)
+                        ApplyWasherSnapshot(f.PlopIndex, washer, f, packet.SenderPeerId);
                 }
                 else if (f.Kind == FacilityKind.Elevator)
                 {
@@ -780,9 +800,11 @@ public static class AmbientSyncManager
                     var washer = StagePlopRegistry.GetWasher(packet.PlopIndex);
                     if (washer == null) return;
                     if (packet.Action == WasherActionStart)
-                        washer.StartWash(packet.IntArg, packet.BoolArg);
+                        ApplyRemoteWasherStart(packet.PlopIndex, washer, packet.IntArg, packet.BoolArg, senderPeerId);
                     else if (packet.Action == WasherActionTake)
-                        washer.TakeClothes(packet.BoolArg);
+                        ApplyRemoteWasherTake(packet.PlopIndex, washer, packet.BoolArg);
+                    else if (packet.Action == WasherActionNpcReserve)
+                        ApplyWasherNpcReserve(packet.PlopIndex, washer, packet.BoolArg);
                     break;
                 }
 
@@ -956,6 +978,213 @@ public static class AmbientSyncManager
             npc1.Nca?.LookAtController?.EnableLookAt(LookAtController.LookAtLayer.NpcTalkTarget, h2, true);
         if (h1 != null)
             npc2.Nca?.LookAtController?.EnableLookAt(LookAtController.LookAtLayer.NpcTalkTarget, h1, true);
+    }
+
+    public static bool IsWasherOccupiedByRemotePlayer(WasherMachineController? washer)
+    {
+        if (!NetworkManager.IsConnected || washer == null)
+            return false;
+
+        int idx = StagePlopRegistry.GetIndex(washer);
+        if (idx < 0)
+            return false;
+
+        return _remoteWasherOwners.TryGetValue(idx, out ulong ownerPeerId)
+            && ownerPeerId != 0
+            && ownerPeerId != NetworkManager.LocalPeerId;
+    }
+
+    public static void ApplyPendingSnapshotWashTimeIfAny(WasherMachineController? washer)
+    {
+        if (washer == null)
+            return;
+
+        if (_pendingSnapshotWashTimes.TryGetValue(washer.Pointer, out float remaining))
+        {
+            _pendingSnapshotWashTimes.Remove(washer.Pointer);
+            washer.remainWashTime = remaining;
+        }
+    }
+
+    public static void OnWasherCleared(WasherMachineController? washer)
+    {
+        if (washer == null)
+            return;
+
+        _pendingSnapshotWashTimes.Remove(washer.Pointer);
+
+        int idx = StagePlopRegistry.GetIndex(washer);
+        if (idx >= 0 && _remoteWasherOwners.Remove(idx) && !StageOwnershipManager.ShouldSuppressLocalSimulation)
+            EnsureWasherInNpcTargetList(washer);
+    }
+
+    public static void OnPeerLeftCurrentStage(ulong peerId)
+    {
+        if (peerId == 0 || peerId == NetworkManager.LocalPeerId || _remoteWasherOwners.Count == 0)
+            return;
+
+        var ownedWasherIndices = new List<int>();
+        foreach (var kv in _remoteWasherOwners)
+        {
+            if (kv.Value == peerId)
+                ownedWasherIndices.Add(kv.Key);
+        }
+
+        for (int i = 0; i < ownedWasherIndices.Count; i++)
+        {
+            int idx = ownedWasherIndices[i];
+            _remoteWasherOwners.Remove(idx);
+
+            var washer = StagePlopRegistry.GetWasher(idx);
+            if (washer == null)
+                continue;
+
+            ResetRemoteWasherToIdle(washer);
+            if (!StageOwnershipManager.ShouldSuppressLocalSimulation)
+                EnsureWasherInNpcTargetList(washer);
+        }
+    }
+
+    private static void ApplyWasherSnapshot(int plopIndex, WasherMachineController washer, FacilityStateData f, ulong snapshotSenderPeerId)
+    {
+        var state = (WasherMachineController.State)f.StateByte;
+
+        if (f.BoolArg1)
+            washer.UseByNpc();
+        else
+            washer.ReleaseByNpc();
+
+        ulong ownerPeerId = f.OwnerPeerId != 0 ? f.OwnerPeerId : (f.BoolArg2 ? snapshotSenderPeerId : 0UL);
+
+        if (state == WasherMachineController.State.Washing)
+        {
+            ApplyRemoteWasherStart(plopIndex, washer, f.IntArg, f.BoolArg1, ownerPeerId);
+            _pendingSnapshotWashTimes[washer.Pointer] = f.FloatArg;
+            washer.remainWashTime = f.FloatArg;
+            washer.CurrentState = WasherMachineController.State.Washing;
+        }
+        else if (state == WasherMachineController.State.FinishWash)
+        {
+            if (!f.BoolArg1 && ownerPeerId != 0 && ownerPeerId != NetworkManager.LocalPeerId)
+            {
+                _remoteWasherOwners[plopIndex] = ownerPeerId;
+                if (!StageOwnershipManager.ShouldSuppressLocalSimulation)
+                    RemoveWasherFromNpcTargetList(washer);
+            }
+
+            washer.useTime = f.IntArg;
+            washer.remainWashTime = 0f;
+            washer.CurrentState = WasherMachineController.State.FinishWash;
+        }
+    }
+
+    private static void ApplyRemoteWasherStart(int plopIndex, WasherMachineController washer, int useTime, bool byNpc, ulong senderPeerId)
+    {
+        _pendingSnapshotWashTimes.Remove(washer.Pointer);
+
+        if (byNpc)
+        {
+            _remoteWasherOwners.Remove(plopIndex);
+            washer.UseByNpc();
+            washer.StartWash(useTime, true);
+            return;
+        }
+
+        if (senderPeerId != 0 && senderPeerId != NetworkManager.LocalPeerId)
+        {
+            _remoteWasherOwners[plopIndex] = senderPeerId;
+            if (!StageOwnershipManager.ShouldSuppressLocalSimulation)
+                RemoveWasherFromNpcTargetList(washer);
+        }
+
+        // Mirror only the washer animator/audio state on remote peers; do not touch PlayerFacade,
+        // drop/pick player clothes, or set IsUseByPlayer (which grants RP bonus and claims ownership).
+        washer.ReleaseByNpc();
+        if (washer.animator != null)
+        {
+            washer.animator.SetBool(WasherMachineController.ByNpc, false);
+            washer.animator.SetBool(WasherMachineController.Use, true);
+        }
+        if (washer.startVolumeScale != null)
+            washer.startVolumeScale.Current = 1.0f;
+        if (washer.audioSource != null)
+            washer.audioSource.volume = washer.insideVolumeScale != null ? washer.insideVolumeScale.Current : 1.0f;
+        washer.useTime = useTime;
+    }
+
+    private static void ApplyRemoteWasherTake(int plopIndex, WasherMachineController washer, bool isByNpc)
+    {
+        _pendingSnapshotWashTimes.Remove(washer.Pointer);
+        bool hadRemoteOwner = _remoteWasherOwners.Remove(plopIndex);
+
+        if (!isByNpc && hadRemoteOwner && !StageOwnershipManager.ShouldSuppressLocalSimulation)
+            EnsureWasherInNpcTargetList(washer);
+
+        if (isByNpc)
+        {
+            washer.TakeClothes(true);
+            return;
+        }
+
+        if (washer.startVolumeScale != null)
+            washer.startVolumeScale.Current = 1.0f;
+        if (washer.audioSource != null)
+            washer.audioSource.volume = 1.0f;
+        washer.animator?.SetTrigger(WasherMachineController.Take);
+    }
+
+    private static void ApplyWasherNpcReserve(int plopIndex, WasherMachineController washer, bool reserved)
+    {
+        if (reserved)
+        {
+            _remoteWasherOwners.Remove(plopIndex);
+            washer.UseByNpc();
+        }
+        else
+        {
+            washer.ReleaseByNpc();
+        }
+    }
+
+    private static void ResetRemoteWasherToIdle(WasherMachineController washer)
+    {
+        _pendingSnapshotWashTimes.Remove(washer.Pointer);
+        washer.ReleaseByNpc();
+        washer.CurrentState = WasherMachineController.State.Idle;
+        washer.currentSoundState = WasherMachineController.SoundState.None;
+        washer.remainWashTime = 0f;
+
+        if (washer.animator != null)
+            washer.animator.SetBool(WasherMachineController.Use, false);
+
+        if (washer.loopBgmController != null)
+        {
+            if (washer.loopBgmController.bgmVolumeScale != null)
+            {
+                washer.loopBgmController.bgmVolumeScale.SetSecond(1.0f);
+                washer.loopBgmController.bgmVolumeScale.Target = 0f;
+            }
+            washer.loopBgmController.isPlay = false;
+            if (washer.loopBgmController.bgmSources != null)
+            {
+                for (int i = 0; i < washer.loopBgmController.bgmSources.Length; i++)
+                    washer.loopBgmController.bgmSources[i]?.Stop();
+            }
+        }
+
+        washer.audioSource?.Stop();
+    }
+
+    private static void RemoveWasherFromNpcTargetList(WasherMachineController washer)
+    {
+        LaundryManager.Instance?.nonNpcTargetWasherList?.Remove(washer);
+    }
+
+    private static void EnsureWasherInNpcTargetList(WasherMachineController washer)
+    {
+        var list = LaundryManager.Instance?.nonNpcTargetWasherList;
+        if (list != null && !list.Contains(washer))
+            list.Add(washer);
     }
 
     private static bool ShouldBroadcastFacility()

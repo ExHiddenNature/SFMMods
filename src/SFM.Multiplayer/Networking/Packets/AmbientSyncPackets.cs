@@ -123,6 +123,7 @@ public struct FacilityStateData
     public bool BoolArg2;
     public int IntArg;
     public float FloatArg;
+    public ulong OwnerPeerId;
 
     public void Write(BinaryWriter writer)
     {
@@ -133,6 +134,7 @@ public struct FacilityStateData
         writer.Write(BoolArg2);
         writer.Write(IntArg);
         writer.Write(FloatArg);
+        writer.Write(OwnerPeerId);
     }
 
     public static FacilityStateData Read(BinaryReader reader)
@@ -146,6 +148,7 @@ public struct FacilityStateData
             BoolArg2 = reader.ReadBoolean(),
             IntArg = reader.ReadInt32(),
             FloatArg = reader.ReadSingle(),
+            OwnerPeerId = reader.ReadUInt64(),
         };
     }
 }
