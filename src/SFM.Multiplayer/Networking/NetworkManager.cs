@@ -1,4 +1,5 @@
 using ExposureUnnoticed2.Master.Stage;
+using ExposureUnnoticed2.ObjectUI.SystemMenu;
 using ExposureUnnoticed2.Scripts.InGame;
 using SFM.Multiplayer.Attributes;
 using SFM.Multiplayer.Core;
@@ -191,12 +192,19 @@ public static class NetworkManager
         if (!IsHandshakeComplete)
             return;
 
+        StageType oldStage = StageType.None;
         if (Peers.TryGetValue(LocalPeerId, out var localPeer))
         {
             if (localPeer.CurrentStage == stage)
                 return;
+            oldStage = localPeer.CurrentStage;
             localPeer.CurrentStage = stage;
         }
+
+        if (IsHost)
+            StageOwnershipManager.HostOnPeerStageChanged(LocalPeerId, oldStage, stage);
+        else if (stage == StageType.None)
+            StageOwnershipManager.ClientOnLocalStageLeft(oldStage);
 
         new PacketPeerStageChanged
         {
@@ -229,6 +237,7 @@ public static class NetworkManager
                 CurrentStage = LocalStage,
             };
 
+            StageOwnershipManager.InitializeHost(LocalPeerId, LocalStage);
             Plugin.Log.LogInfo($"[NetworkManager] Started host. LocalPeerId: {LocalPeerId}, HostPeerId: {HostPeerId}");
             return true;
         }
@@ -264,6 +273,7 @@ public static class NetworkManager
             LocalPeerId = 0;
             HostPeerId = 0;
             Peers.Clear();
+            StageOwnershipManager.ClearAll();
             RemotePlayerManager.ClearAll();
         }
         catch (Exception ex)
@@ -299,14 +309,17 @@ public static class NetworkManager
     private static void HandlePeerDisconnected(ulong peerId, string reason)
     {
         Plugin.Log.LogInfo($"[NetworkManager] Peer {peerId} disconnected. Reason: {reason}");
+        StageType oldStage = StageType.None;
         if (Peers.TryGetValue(peerId, out var peer))
         {
+            oldStage = peer.CurrentStage;
             Peers.Remove(peerId);
             RemotePlayerManager.OnPeerRemoved(peerId);
         }
 
         if (IsHost)
         {
+            StageOwnershipManager.HostOnPeerLeft(peerId, oldStage);
             new PacketPeerLeft
             {
                 PeerId = peerId,
@@ -366,6 +379,56 @@ public static class NetworkManager
 
             bool peerKnown = Peers.ContainsKey(senderPeerId);
             bool handledValidly = false;
+            bool shouldRelayStagePacket = false;
+
+            if (packet is IStageRoutedPacket stagePacket)
+            {
+                if (!peerKnown)
+                {
+                    Plugin.Log.LogWarning($"[NetworkManager] Ignoring {packetType} from unauthenticated peer {senderPeerId}");
+                    return;
+                }
+
+                if (IsHost)
+                    stagePacket.SenderPeerId = senderPeerId;
+
+                shouldRelayStagePacket = IsHost && senderPeerId != LocalPeerId;
+                bool isForLocalPeer = stagePacket.TargetPeerId != 0
+                    ? stagePacket.TargetPeerId == LocalPeerId
+                    : (stagePacket.Stage == StageType.None || stagePacket.Stage == LocalStage);
+
+                if (isForLocalPeer)
+                {
+                    foreach (var (packetFlags, callback) in entries)
+                    {
+                        if (packetFlags.HasFlag(PacketFlags.IgnoreSelf) && stagePacket.SenderPeerId == LocalPeerId)
+                            continue;
+
+                        if (packetFlags.HasFlag(PacketFlags.Connectionless))
+                        {
+                            Plugin.Log.LogWarning($"[NetworkManager] Packet {packetType} has flag {PacketFlags.Connectionless} but peer {senderPeerId} is already known");
+                            continue;
+                        }
+
+                        callback(senderPeerId, packet);
+                    }
+                }
+
+                if (shouldRelayStagePacket)
+                {
+                    var relayChannel = _packetChannels.TryGetValue(packetType, out var registeredChannel) ? registeredChannel : channel;
+                    if (stagePacket.TargetPeerId != 0)
+                    {
+                        if (stagePacket.TargetPeerId != LocalPeerId && Peers.ContainsKey(stagePacket.TargetPeerId))
+                            Transport?.SendPacket(stagePacket.TargetPeerId, data, relayChannel);
+                    }
+                    else
+                    {
+                        SendToStagePeers(stagePacket.Stage, data, relayChannel, excludePeerId: senderPeerId);
+                    }
+                }
+                return;
+            }
 
             foreach (var (packetFlags, callback) in entries)
             {
@@ -417,6 +480,20 @@ public static class NetworkManager
         catch (Exception ex)
         {
             Plugin.Log.LogError($"[NetworkManager] Failed processing packet from peer {senderPeerId}: {ex}");
+        }
+    }
+
+    public static void SendToStagePeers(StageType stage, byte[] data, PacketChannel channel, ulong excludePeerId = 0)
+    {
+        if (Transport == null || !IsHost || stage == StageType.None)
+            return;
+
+        foreach (var peer in Peers.Values)
+        {
+            if (peer.IsLocal || peer.PeerId == excludePeerId)
+                continue;
+            if (peer.CurrentStage == stage)
+                Transport.SendPacket(peer.PeerId, data, channel);
         }
     }
 
@@ -474,6 +551,7 @@ public static class NetworkManager
             HostPeerId = LocalPeerId,
             HostPlayerName = LocalPlayerName,
             HostStage = LocalStage,
+            IsDaytime = GameState.GameStateData?.IsDaytime ?? true,
             ExistingPeers = existingList,
         }.Send(senderPeerId);
 
@@ -503,6 +581,9 @@ public static class NetworkManager
 
         // Spawn remote player avatar on host
         RemotePlayerManager.OnPeerAdded(newPeer);
+
+        // Assign stage ownership and trigger snapshot sync for joining peer's stage
+        StageOwnershipManager.HostOnPeerJoined(assignedPeerId, newPeer.CurrentStage);
 
         // Phase 1 Synchronization:
         // 1. Send Host's current customization and equipment to joining peer
@@ -571,6 +652,9 @@ public static class NetworkManager
 
         Plugin.Log.LogInfo($"[NetworkManager] Handshake completed successfully. LocalPeerId: {LocalPeerId}, HostPeerId: {HostPeerId}. Known peers count: {Peers.Count}");
 
+        // Synchronize initial global day/night state from Host
+        StageOwnershipManager.ApplyWorldTime(packet.IsDaytime, fromNetwork: true);
+
         // Spawn avatar for host
         RemotePlayerManager.OnPeerAdded(hostPeer);
 
@@ -613,12 +697,16 @@ public static class NetworkManager
     {
         if (Peers.TryGetValue(packet.PeerId, out var peer))
         {
+            var oldStage = peer.CurrentStage;
             peer.CurrentStage = packet.Stage;
             Plugin.Log.LogInfo($"[NetworkManager] Peer '{peer.PlayerName}' ({packet.PeerId}) moved to stage {packet.Stage}");
             RemotePlayerManager.OnPeerStageChanged(packet.PeerId, packet.Stage);
 
             if (IsHost && !peer.IsLocal)
+            {
                 PlacedObjectSyncManager.SendStageObjects(packet.PeerId, packet.Stage);
+                StageOwnershipManager.HostOnPeerStageChanged(packet.PeerId, oldStage, packet.Stage);
+            }
         }
     }
 

@@ -50,6 +50,8 @@ public class Plugin : BasePlugin
 		AddComponent<MultiplayerBehaviour>();
 
 		NetworkManager.Initialize();
+		NpcSyncManager.Initialize();
+		AmbientSyncManager.Initialize();
 
 		var harmony = new Harmony("SFM.Multiplayer");
 		harmony.PatchAll();
@@ -107,5 +109,6 @@ public class Plugin : BasePlugin
 		MainThreadDispatcher.Update();
 		NetworkManager.Update();
 		RemotePlayerManager.Update();
+		NpcSyncManager.Update();
 	}
 }

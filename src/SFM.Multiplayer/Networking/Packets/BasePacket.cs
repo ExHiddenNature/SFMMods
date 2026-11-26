@@ -1,3 +1,4 @@
+using ExposureUnnoticed2.Master.Stage;
 using SFM.Multiplayer.Attributes;
 using SFM.Multiplayer.Core;
 using System;
@@ -38,16 +39,55 @@ public abstract class BasePacket
                 playerPacket.PeerId = NetworkManager.LocalPeerId;
         }
 
+        StageType routedStage = StageType.None;
+        ulong routedTargetPeer = onlyPeerId;
+        bool isStageRouted = false;
+
+        if (this is IStageRoutedPacket stagePacket)
+        {
+            if (!NetworkManager.IsHandshakeComplete)
+                return;
+
+            if (stagePacket.SenderPeerId == 0)
+                stagePacket.SenderPeerId = NetworkManager.LocalPeerId;
+
+            routedStage = stagePacket.Stage;
+            if (routedTargetPeer == 0 && stagePacket.TargetPeerId != 0)
+                routedTargetPeer = stagePacket.TargetPeerId;
+            isStageRouted = true;
+        }
+
         using var stream = new MemoryStream();
         using var writer = new BinaryWriter(stream, Encoding.UTF8);
         writer.Write(Constants.NETWORK_MAGIC);
         writer.Write((ushort)packetAttr.Type);
         Serialize(writer);
-        NetworkManager.Transport?.SendPacket(onlyPeerId, stream.ToArray(), packetAttr.Channel);
+        var payload = stream.ToArray();
+
+        if (isStageRouted && NetworkManager.IsHost && routedTargetPeer == 0)
+        {
+            NetworkManager.SendToStagePeers(routedStage, payload, packetAttr.Channel, excludePeerId: NetworkManager.LocalPeerId);
+            return;
+        }
+
+        if (isStageRouted && NetworkManager.IsHost && routedTargetPeer == NetworkManager.LocalPeerId)
+            return;
+
+        NetworkManager.Transport?.SendPacket(routedTargetPeer, payload, packetAttr.Channel);
     }
 }
 
 public interface IPlayerPacket
 {
     ulong PeerId { get; set; }
+}
+
+/// <summary>
+/// Marker interface for packets routed strictly within a specific game stage or addressed to one peer via the host.
+/// </summary>
+public interface IStageRoutedPacket
+{
+    StageType Stage { get; set; }
+    ulong SenderPeerId { get; set; }
+    ulong TargetPeerId { get; set; }
 }

@@ -1,0 +1,1191 @@
+using System;
+using System.Collections.Generic;
+using ExposureUnnoticed2.Master.Stage;
+using ExposureUnnoticed2.Object3D.NPC.Script;
+using ExposureUnnoticed2.Object3D.Player.Scripts;
+using ExposureUnnoticed2.Scripts.InGame;
+using SFM.Multiplayer.Attributes;
+using SFM.Multiplayer.Core;
+using SFM.Multiplayer.Networking;
+using SFM.Multiplayer.Networking.Serialization.Packets;
+using UnityEngine;
+using UnityEngine.AI;
+
+namespace SFM.Multiplayer.Sync;
+
+/// <summary>
+/// Synchronizes NPC instances across peers in the same stage under Stage Owner authority.
+/// Handles deterministic appearance injection, snapshot replication, batched motion updates,
+/// hot-standby interpolation for non-owners, and seamless mid-stage ownership handovers.
+/// </summary>
+public static class NpcSyncManager
+{
+    private sealed class TrackedNpc
+    {
+        public int NetId;
+        public NpcController Controller = null!;
+        public NpcSpawnData SpawnData;
+
+        // Non-owner interpolation targets
+        public Vector3 TargetPosition;
+        public float TargetRotationY;
+        public Vector3 TargetVelocity;
+        public float TargetMoveSpeed;
+        public bool HasMotionSample;
+        public float LastPacketTime;
+    }
+
+    private const float MotionSendInterval = 1f / 18f; // ~18 Hz
+    private const float PositionSnapThresholdSqr = 9f; // 3m snap threshold
+
+    private static readonly Dictionary<int, TrackedNpc> _netIdToNpc = new();
+    private static readonly Dictionary<IntPtr, TrackedNpc> _ptrToTracked = new();
+    private static readonly List<NpcMotionEntry> _motionScratch = new();
+
+    private static int _nextNpcNetId = 1;
+    private static uint _motionSequence;
+    private static float _nextMotionSendTime;
+
+    public static bool IsApplyingRemoteSpawn { get; private set; }
+    public static bool IsApplyingRemoteState { get; private set; }
+    public static NpcSpawnData? ForcedSpawnData { get; private set; }
+    public static bool SuppressedInitialStageSpawn { get; set; }
+
+    public static void Initialize()
+    {
+        StageOwnershipManager.OwnershipChanged += OnStageOwnershipChanged;
+        StageOwnershipManager.SnapshotRequestedForPeer += OnSnapshotRequestedForPeer;
+        StageOwnershipManager.LocalStageCleared += OnLocalStageCleared;
+    }
+
+    public static void ClearStageState()
+    {
+        if (NpcManager.Instance != null)
+        {
+            try
+            {
+                ResetNpcManagerForStageTransition(NpcManager.Instance);
+            }
+            catch (Exception ex)
+            {
+                Plugin.Log.LogWarning($"[NpcSyncManager] Error resetting NpcManager during ClearStageState: {ex.Message}");
+            }
+        }
+        else
+        {
+            ClearPlayerStateNpcRefs(onlyDead: false);
+        }
+
+        _netIdToNpc.Clear();
+        _ptrToTracked.Clear();
+        _motionScratch.Clear();
+        _nextNpcNetId = 1;
+        _motionSequence = 0;
+        SuppressedInitialStageSpawn = false;
+        ForcedSpawnData = null;
+        IsApplyingRemoteSpawn = false;
+        IsApplyingRemoteState = false;
+        NpcDetectionSyncManager.ClearStageState();
+    }
+
+    internal static void ResetNpcManagerForStageTransition(NpcManager npcMgr)
+    {
+        if (npcMgr == null)
+            return;
+
+        bool prevApplyingState = IsApplyingRemoteState;
+        IsApplyingRemoteState = true;
+        NpcDetectionSyncManager.ClearLocalFoundStrangerNpcs();
+        try
+        {
+            if (npcMgr.ExistNpcList != null)
+            {
+                for (int i = npcMgr.ExistNpcList.Count - 1; i >= 0; i--)
+                {
+                    var npc = npcMgr.ExistNpcList[i];
+                    if (npc != null && npc.IsAlive)
+                        npc.Destroy();
+                }
+                npcMgr.ExistNpcList.Clear();
+            }
+
+            npcMgr.ExistNpcGameObjectDict?.Clear();
+            npcMgr.removeList?.Clear();
+            npcMgr.spawnNum = 0;
+            npcMgr.fixedNpcCount = 0;
+            ClearPlayerStateNpcRefs(onlyDead: false);
+        }
+        finally
+        {
+            IsApplyingRemoteState = prevApplyingState;
+        }
+    }
+
+    private static void RemoveNpcFromManagerSafe(NpcManager? npcMgr, NpcController? npc)
+    {
+        ClearPlayerStateNpcRefs(npc, onlyDead: false);
+
+        if (npcMgr != null && npc != null)
+        {
+            npcMgr.ExistNpcList?.Remove(npc);
+            npcMgr.removeList?.Remove(npc);
+
+            if (npcMgr.ExistNpcGameObjectDict != null)
+            {
+                try
+                {
+                    var go = npc.GameObject;
+                    if (!ReferenceEquals(go, null))
+                        npcMgr.ExistNpcGameObjectDict.Remove(go);
+                }
+                catch
+                {
+                    // Native GameObject pointer may already be invalid
+                }
+            }
+
+            try
+            {
+                var sm = npc.Nca?.StateModel;
+                if (sm != null && sm.CurrentFixedType != NpcStateModel.FixedType.None && npcMgr.fixedNpcCount > 0)
+                    npcMgr.fixedNpcCount--;
+            }
+            catch
+            {
+                // Ignore partially disposed Nca during teardown
+            }
+        }
+
+        if (npc != null && npc.IsAlive)
+        {
+            bool prevApplyingState = IsApplyingRemoteState;
+            IsApplyingRemoteState = true;
+            try
+            {
+                npc.Destroy();
+            }
+            finally
+            {
+                IsApplyingRemoteState = prevApplyingState;
+            }
+        }
+    }
+
+    private static void PruneDeadNpcsFromManager(NpcManager npcMgr)
+    {
+        if (npcMgr.ExistNpcList != null)
+        {
+            for (int i = npcMgr.ExistNpcList.Count - 1; i >= 0; i--)
+            {
+                var npc = npcMgr.ExistNpcList[i];
+                if (npc == null || !npc.IsAlive)
+                {
+                    npcMgr.ExistNpcList.RemoveAt(i);
+                    if (npc != null)
+                    {
+                        npcMgr.removeList?.Remove(npc);
+                        if (npcMgr.ExistNpcGameObjectDict != null)
+                        {
+                            try
+                            {
+                                var go = npc.GameObject;
+                                if (!ReferenceEquals(go, null))
+                                    npcMgr.ExistNpcGameObjectDict.Remove(go);
+                            }
+                            catch
+                            {
+                                // Ignore invalid native key
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        ClearPlayerStateNpcRefs(onlyDead: true);
+    }
+
+    private static void ClearPlayerStateNpcRefs(NpcController? target = null, bool onlyDead = false)
+    {
+        PlayerStateModel? ps;
+        try
+        {
+            ps = PlayerController.Instance?.Pca?.PlayerState;
+        }
+        catch
+        {
+            return;
+        }
+
+        if (ps == null)
+            return;
+
+        if (ShouldClearNpcRef(ps.NearNpc, target, onlyDead))
+            ps.NearNpc = null;
+        if (ShouldClearNpcRef(ps.NearNpcForMission, target, onlyDead))
+            ps.NearNpcForMission = null;
+        if (ShouldClearNpcRef(ps.ChaseTargetNpc, target, onlyDead))
+            ps.ChaseTargetNpc = null;
+
+        var maxList = ps.timeStopStrangeMaxNpcList;
+        if (maxList != null)
+        {
+            if (target == null && !onlyDead)
+            {
+                maxList.Clear();
+            }
+            else
+            {
+                for (int i = maxList.Count - 1; i >= 0; i--)
+                {
+                    if (ShouldClearNpcRef(maxList[i], target, onlyDead))
+                        maxList.RemoveAt(i);
+                }
+            }
+        }
+    }
+
+    private static bool ShouldClearNpcRef(NpcController? current, NpcController? target, bool onlyDead)
+    {
+        if (ReferenceEquals(current, null))
+            return false;
+
+        bool isDead = current == null || !current.IsAlive;
+        if (onlyDead)
+            return isDead;
+
+        if (target == null)
+            return true;
+
+        return isDead || current!.Pointer == target.Pointer;
+    }
+
+    public static bool TryGetNetId(NpcController? npc, out int netId)
+    {
+        netId = 0;
+        if (npc == null)
+            return false;
+        if (_ptrToTracked.TryGetValue(npc.Pointer, out var tracked))
+        {
+            netId = tracked.NetId;
+            return true;
+        }
+        return false;
+    }
+
+    public static bool TryGetNpc(int netId, out NpcController? npc)
+    {
+        npc = null;
+        if (_netIdToNpc.TryGetValue(netId, out var tracked) && tracked.Controller != null && tracked.Controller.IsAlive)
+        {
+            npc = tracked.Controller;
+            return true;
+        }
+        return false;
+    }
+
+    public static void OnNpcInitialized(NpcController npc)
+    {
+        if (!NetworkManager.IsConnected || npc == null || !npc.IsAlive)
+            return;
+
+        if (_ptrToTracked.ContainsKey(npc.Pointer))
+            return;
+
+        if (IsApplyingRemoteSpawn && ForcedSpawnData.HasValue)
+        {
+            var data = ForcedSpawnData.Value;
+            RegisterTrackedNpc(data.NetId, npc, data);
+            if (data.NetId >= _nextNpcNetId)
+                _nextNpcNetId = data.NetId + 1;
+            return;
+        }
+
+        if (!StageOwnershipManager.IsLocalStageOwner)
+            return;
+
+        int netId = _nextNpcNetId++;
+        var spawnData = BuildSpawnDataFromNpc(npc, netId);
+        RegisterTrackedNpc(netId, npc, spawnData);
+
+        new PacketNpcSpawn
+        {
+            Stage = StageOwnershipManager.CurrentStage,
+            Epoch = StageOwnershipManager.CurrentEpoch,
+            Npc = spawnData,
+        }.Send();
+    }
+
+    public static void OnNpcDestroying(NpcController npc)
+    {
+        if (npc == null)
+            return;
+
+        if (!_ptrToTracked.TryGetValue(npc.Pointer, out var tracked))
+            return;
+
+        _ptrToTracked.Remove(npc.Pointer);
+        _netIdToNpc.Remove(tracked.NetId);
+        NpcDetectionSyncManager.OnNpcRemoved(tracked.NetId);
+
+        if (NetworkManager.IsConnected
+            && !IsApplyingRemoteState
+            && StageOwnershipManager.IsLocalStageOwner
+            && StageOwnershipManager.CurrentStage != StageType.None)
+        {
+            new PacketNpcDespawn
+            {
+                Stage = StageOwnershipManager.CurrentStage,
+                Epoch = StageOwnershipManager.CurrentEpoch,
+                NetId = tracked.NetId,
+            }.Send();
+        }
+    }
+
+    public static void OnNpcStateChanged(NpcController npc, NpcStateModel.State nextState)
+    {
+        if (!NetworkManager.IsConnected || IsApplyingRemoteState || !StageOwnershipManager.IsLocalStageOwner)
+            return;
+
+        if (!TryGetNetId(npc, out int netId))
+            return;
+
+        if (_netIdToNpc.TryGetValue(netId, out var tracked))
+            tracked.SpawnData.State = nextState;
+
+        SendAnimationEvent(netId, NpcAnimEventKind.StateChanged, (int)nextState);
+    }
+
+    public static void OnNpcStaggerTriggered(NpcController npc, Vector3 direct)
+    {
+        if (!NetworkManager.IsConnected || !StageOwnershipManager.IsLocalStageOwner)
+            return;
+
+        if (!TryGetNetId(npc, out int netId))
+            return;
+
+        SendAnimationEvent(netId, NpcAnimEventKind.StaggerTrigger, 0, direct.x, direct.z);
+    }
+
+    public static void OnNpcWarped(NpcController npc, Vector3 position, Quaternion rotation)
+    {
+        if (!NetworkManager.IsConnected || IsApplyingRemoteState || !StageOwnershipManager.IsLocalStageOwner)
+            return;
+
+        if (!TryGetNetId(npc, out int netId))
+            return;
+
+        var sm = npc.Nca?.StateModel;
+        new PacketNpcStateBatch
+        {
+            Stage = StageOwnershipManager.CurrentStage,
+            Epoch = StageOwnershipManager.CurrentEpoch,
+            Sequence = ++_motionSequence,
+            States = new List<NpcMotionEntry>(1)
+            {
+                new NpcMotionEntry
+                {
+                    NetId = netId,
+                    Position = position,
+                    RotationY = rotation.eulerAngles.y,
+                    Velocity = Vector3.zero,
+                    MoveSpeed = 0f,
+                    State = sm != null ? (byte)sm.CurrentState : (byte)0,
+                    IsWalking = false,
+                    IsTurnAround = sm != null && sm.CurrentState == NpcStateModel.State.TurnAround,
+                    IsStop = true,
+                }
+            },
+        }.Send();
+
+        if (_netIdToNpc.TryGetValue(netId, out var tracked))
+            tracked.SpawnData.Position = position;
+    }
+
+    public static void BroadcastSitPositions()
+    {
+        if (!NetworkManager.IsConnected || !StageOwnershipManager.IsLocalStageOwner)
+            return;
+
+        foreach (var tracked in _netIdToNpc.Values)
+        {
+            var npc = tracked.Controller;
+            var ft = npc?.Nca?.StateModel?.CurrentFixedType ?? NpcStateModel.FixedType.None;
+            if (npc != null && npc.IsAlive && npc.Transform != null
+                && ft >= NpcStateModel.FixedType.SitWork && ft <= NpcStateModel.FixedType.SitSumaho)
+            {
+                OnNpcWarped(npc, npc.Transform.position, npc.Transform.rotation);
+            }
+        }
+    }
+
+    public static void SendAnimationEvent(int netId, NpcAnimEventKind kind, int intArg = 0, float floatArg1 = 0f, float floatArg2 = 0f)
+    {
+        if (!NetworkManager.IsConnected || !StageOwnershipManager.IsLocalStageOwner)
+            return;
+        if (StageOwnershipManager.CurrentStage == StageType.None)
+            return;
+
+        new PacketNpcAnimationEvent
+        {
+            Stage = StageOwnershipManager.CurrentStage,
+            Epoch = StageOwnershipManager.CurrentEpoch,
+            NetId = netId,
+            EventKind = kind,
+            IntArg = intArg,
+            FloatArg1 = floatArg1,
+            FloatArg2 = floatArg2,
+        }.Send();
+    }
+
+    public static void Update()
+    {
+        if (!NetworkManager.IsConnected || !NetworkManager.IsHandshakeComplete)
+            return;
+        if (StageOwnershipManager.CurrentStage == StageType.None)
+            return;
+
+        PruneDeadTrackedNpcs();
+
+        if (StageOwnershipManager.IsLocalStageOwner)
+        {
+            if (Time.unscaledTime >= _nextMotionSendTime)
+            {
+                _nextMotionSendTime = Time.unscaledTime + MotionSendInterval;
+                SendMotionBatch();
+            }
+            NpcDetectionSyncManager.UpdateStageOwner();
+        }
+        else
+        {
+            InterpolateNonOwnerNpcs();
+            NpcDetectionSyncManager.UpdateNonOwner();
+        }
+    }
+
+    public static NpcSpawnData BuildSpawnDataFromNpc(NpcController npc, int netId)
+    {
+        var nca = npc.Nca;
+        var sm = nca?.StateModel;
+        var av = nca?.AvatarComponent;
+        var nc = npc.NpcComponent;
+        var avatarType = sm != null ? sm.AvatarType : NpcAvatarComponent.AvatarType.NewFemale;
+        byte prefabIndex = ResolvePrefabIndex(nc, avatarType);
+
+        var pos = npc.Transform != null ? npc.Transform.position : Vector3.zero;
+        var rotY = npc.Transform != null ? npc.Transform.eulerAngles.y : 0f;
+
+        bool isConbini = sm != null && sm.CurrentFixedType == NpcStateModel.FixedType.Conbini;
+        bool inConbiniArea = false;
+        bool inConbiniWait = false;
+        if (isConbini && npc.npcConbiniState != null)
+        {
+            int cState = (int)npc.npcConbiniState.currentState;
+            inConbiniArea = cState > 0;
+            inConbiniWait = cState == 2;
+        }
+
+        return new NpcSpawnData
+        {
+            NetId = netId,
+            FixedType = sm != null ? sm.CurrentFixedType : NpcStateModel.FixedType.None,
+            AvatarType = avatarType,
+            PrefabIndex = prefabIndex,
+            BodyIndex = av != null ? (byte)Mathf.Clamp(av.bodyIndex, 0, 255) : (byte)0,
+            HairIndex = av != null ? (byte)Mathf.Clamp(av.hairIndex, 0, 255) : (byte)0,
+            FaceIndex = av != null ? (byte)Mathf.Clamp(av.faceIndex, 0, 255) : (byte)0,
+            IsHeadSet = sm != null && sm.IsHeadSet,
+            IsGlasses = sm != null && sm.IsGlassees,
+            IsSumahoWalk = sm != null && sm.isSumahoWalk,
+            IsConbiniClerk = isConbini,
+            AvatarSizeScale = sm != null ? sm.AvatarSizeScale : 1f,
+            MoveSpeedScale = sm != null ? sm.MoveSpeedScale : 1f,
+            Position = pos,
+            RotationY = rotY,
+            State = sm != null ? sm.CurrentState : NpcStateModel.State.Idle,
+            IsInConbiniArea = inConbiniArea,
+            IsInConbiniRegiWait = inConbiniWait,
+            IsFadeOutStarted = npc.npcFadeOutState != null && sm != null && sm.CurrentState == NpcStateModel.State.FadeOut,
+        };
+    }
+
+    public static NpcController? SpawnOrSyncReplica(NpcSpawnData data)
+    {
+        if (NpcManager.Instance == null)
+            return null;
+
+        if (_netIdToNpc.TryGetValue(data.NetId, out var existing) && existing.Controller != null && existing.Controller.IsAlive)
+        {
+            existing.SpawnData = data;
+            return existing.Controller;
+        }
+
+        NpcController? spawned = null;
+        ForcedSpawnData = data;
+        IsApplyingRemoteSpawn = true;
+        try
+        {
+            spawned = NpcManager.Instance.InstantiateNpc(null, false, data.FixedType);
+            if (spawned == null)
+            {
+                Plugin.Log.LogWarning($"[NpcSyncManager] InstantiateNpc returned null for replica NPC {data.NetId} (FixedType={data.FixedType})");
+                return null;
+            }
+
+            if (data.FixedType != NpcStateModel.FixedType.None)
+            {
+                spawned.AdditionalInitializeForFixAction(data.FixedType);
+                NpcManager.Instance.fixedNpcCount++;
+            }
+
+            ApplyReplicaPostSpawn(spawned, data);
+        }
+        catch (Exception ex)
+        {
+            Plugin.Log.LogError($"[NpcSyncManager] Error spawning replica NPC {data.NetId}: {ex}");
+        }
+        finally
+        {
+            IsApplyingRemoteSpawn = false;
+            ForcedSpawnData = null;
+        }
+
+        return spawned;
+    }
+
+    public static byte ResolvePrefabIndex(NpcComponent? nc, NpcAvatarComponent.AvatarType avatarType)
+    {
+        if (nc == null || nc.AvaterObject == null)
+            return 0;
+
+        string instanceName = nc.AvaterObject.name;
+        const string cloneSuffix = "(Clone)";
+        if (instanceName.EndsWith(cloneSuffix, StringComparison.Ordinal))
+            instanceName = instanceName.Substring(0, instanceName.Length - cloneSuffix.Length);
+
+        var prefabs = avatarType == NpcAvatarComponent.AvatarType.NewOji
+            ? nc.PrefabOjis
+            : avatarType == NpcAvatarComponent.AvatarType.NewOba
+                ? nc.PrefabObas
+                : null;
+
+        if (prefabs == null)
+            return 0;
+
+        for (int i = 0; i < prefabs.Length; i++)
+        {
+            if (prefabs[i] != null && string.Equals(prefabs[i].name, instanceName, StringComparison.Ordinal))
+                return (byte)i;
+        }
+
+        return 0;
+    }
+
+    public static void SendSnapshotToPeer(ulong targetPeerId, StageType stage, uint epoch)
+    {
+        if (targetPeerId == 0 || targetPeerId == NetworkManager.LocalPeerId)
+            return;
+
+        PruneDeadTrackedNpcs();
+
+        var packet = new PacketNpcSnapshot
+        {
+            Stage = stage,
+            TargetPeerId = targetPeerId,
+            Epoch = epoch,
+            Npcs = new List<NpcSpawnData>(_netIdToNpc.Count),
+        };
+
+        foreach (var tracked in _netIdToNpc.Values)
+        {
+            if (tracked.Controller == null || !tracked.Controller.IsAlive)
+                continue;
+
+            var latest = BuildSpawnDataFromNpc(tracked.Controller, tracked.NetId);
+            tracked.SpawnData = latest;
+            packet.Npcs.Add(latest);
+        }
+
+        packet.Send();
+    }
+
+    [PacketListener(PacketTarget.Both, PacketFlags.None)]
+    private static void HandlePacketNpcSnapshot(ulong senderPeerId, PacketNpcSnapshot packet)
+    {
+        if (!StageOwnershipManager.IsValidStagePacket(packet.Stage, packet.Epoch))
+            return;
+        if (StageOwnershipManager.IsLocalStageOwner)
+            return;
+
+        var npcMgr = NpcManager.Instance;
+        if (npcMgr == null)
+            return;
+
+        // Prune already-dead references and destroy any un-tracked or stale NPCs not in this snapshot
+        var keepNetIds = new HashSet<int>();
+        for (int i = 0; i < packet.Npcs.Count; i++)
+            keepNetIds.Add(packet.Npcs[i].NetId);
+
+        PruneDeadNpcsFromManager(npcMgr);
+
+        var toRemove = new List<NpcController>();
+        if (npcMgr.ExistNpcList != null)
+        {
+            for (int i = 0; i < npcMgr.ExistNpcList.Count; i++)
+            {
+                var npc = npcMgr.ExistNpcList[i];
+                if (npc == null || !npc.IsAlive)
+                    continue;
+
+                if (!TryGetNetId(npc, out int existingId) || !keepNetIds.Contains(existingId))
+                    toRemove.Add(npc);
+            }
+        }
+
+        IsApplyingRemoteState = true;
+        try
+        {
+            for (int i = 0; i < toRemove.Count; i++)
+            {
+                var rem = toRemove[i];
+                if (_ptrToTracked.TryGetValue(rem.Pointer, out var remTracked))
+                {
+                    _netIdToNpc.Remove(remTracked.NetId);
+                    _ptrToTracked.Remove(rem.Pointer);
+                    NpcDetectionSyncManager.OnNpcRemoved(remTracked.NetId);
+                }
+                RemoveNpcFromManagerSafe(npcMgr, rem);
+            }
+
+            for (int i = 0; i < packet.Npcs.Count; i++)
+                SpawnOrSyncReplica(packet.Npcs[i]);
+        }
+        finally
+        {
+            IsApplyingRemoteState = false;
+        }
+    }
+
+    [PacketListener(PacketTarget.Both, PacketFlags.None)]
+    private static void HandlePacketNpcSpawn(ulong senderPeerId, PacketNpcSpawn packet)
+    {
+        if (!StageOwnershipManager.IsValidStagePacket(packet.Stage, packet.Epoch))
+            return;
+        if (StageOwnershipManager.IsLocalStageOwner)
+            return;
+
+        SpawnOrSyncReplica(packet.Npc);
+    }
+
+    [PacketListener(PacketTarget.Both, PacketFlags.None)]
+    private static void HandlePacketNpcStateBatch(ulong senderPeerId, PacketNpcStateBatch packet)
+    {
+        if (!StageOwnershipManager.IsValidStagePacket(packet.Stage, packet.Epoch))
+            return;
+        if (StageOwnershipManager.IsLocalStageOwner)
+            return;
+
+        for (int i = 0; i < packet.States.Count; i++)
+        {
+            var entry = packet.States[i];
+            if (!_netIdToNpc.TryGetValue(entry.NetId, out var tracked))
+                continue;
+            if (tracked.Controller == null || !tracked.Controller.IsAlive)
+                continue;
+
+            tracked.TargetPosition = entry.Position;
+            tracked.TargetRotationY = entry.RotationY;
+            tracked.TargetVelocity = entry.Velocity;
+            tracked.TargetMoveSpeed = entry.MoveSpeed;
+            tracked.HasMotionSample = true;
+            tracked.LastPacketTime = Time.unscaledTime;
+
+            var npc = tracked.Controller;
+            var sm = npc.Nca?.StateModel;
+            if (sm != null && sm.CurrentState != (NpcStateModel.State)entry.State)
+                ApplyRemoteStateChange(npc, (NpcStateModel.State)entry.State);
+
+            var anim = npc.Nca?.NpcAnimationManager;
+            if (anim != null)
+            {
+                anim.SetSpeed(entry.MoveSpeed);
+                if (anim.animator != null)
+                {
+                    anim.animator.SetBool(NpcAnimationManager.IsSumahoWalk, sm != null && sm.isSumahoWalk);
+                }
+            }
+        }
+    }
+
+    [PacketListener(PacketTarget.Both, PacketFlags.None)]
+    private static void HandlePacketNpcDespawn(ulong senderPeerId, PacketNpcDespawn packet)
+    {
+        if (!StageOwnershipManager.IsValidStagePacket(packet.Stage, packet.Epoch))
+            return;
+        if (StageOwnershipManager.IsLocalStageOwner)
+            return;
+
+        if (_netIdToNpc.TryGetValue(packet.NetId, out var tracked))
+        {
+            _netIdToNpc.Remove(packet.NetId);
+            if (tracked.Controller != null)
+                _ptrToTracked.Remove(tracked.Controller.Pointer);
+            RemoveNpcFromManagerSafe(NpcManager.Instance, tracked.Controller);
+            NpcDetectionSyncManager.OnNpcRemoved(packet.NetId);
+        }
+    }
+
+    [PacketListener(PacketTarget.Both, PacketFlags.None)]
+    private static void HandlePacketNpcAnimationEvent(ulong senderPeerId, PacketNpcAnimationEvent packet)
+    {
+        if (!StageOwnershipManager.IsValidStagePacket(packet.Stage, packet.Epoch))
+            return;
+        if (StageOwnershipManager.IsLocalStageOwner)
+            return;
+        if (!_netIdToNpc.TryGetValue(packet.NetId, out var tracked) || tracked.Controller == null || !tracked.Controller.IsAlive)
+            return;
+
+        var npc = tracked.Controller;
+        var anim = npc.Nca?.NpcAnimationManager;
+        var sm = npc.Nca?.StateModel;
+
+        switch (packet.EventKind)
+        {
+            case NpcAnimEventKind.StateChanged:
+                ApplyRemoteStateChange(npc, (NpcStateModel.State)packet.IntArg);
+                break;
+
+            case NpcAnimEventKind.StaggerTrigger:
+                if (anim != null)
+                {
+                    ApplyRemoteStateChange(npc, NpcStateModel.State.Stagger);
+                    anim.SetStagger(new Vector3(packet.FloatArg1, 0f, packet.FloatArg2));
+                }
+                break;
+
+            case NpcAnimEventKind.ChairAction:
+                if (sm != null)
+                    sm.CurrentChairActionType = (ExposureUnnoticed2.Object3D.NPC.Script.State.NpcChairSubState.ChairActionType)packet.IntArg;
+                if (anim != null)
+                {
+                    switch ((ExposureUnnoticed2.Object3D.NPC.Script.State.NpcChairSubState.ChairActionType)packet.IntArg)
+                    {
+                        case ExposureUnnoticed2.Object3D.NPC.Script.State.NpcChairSubState.ChairActionType.Sleep:
+                            anim.SetSitSleep();
+                            break;
+                        case ExposureUnnoticed2.Object3D.NPC.Script.State.NpcChairSubState.ChairActionType.Book:
+                            anim.SetSitBook();
+                            break;
+                        case ExposureUnnoticed2.Object3D.NPC.Script.State.NpcChairSubState.ChairActionType.Smartphone:
+                            anim.SetSitSumaho();
+                            break;
+                    }
+                }
+                break;
+
+            case NpcAnimEventKind.ConbiniScanner:
+                var scanner = npc.Nca?.AvatarComponent?.ConbiniScanner;
+                if (scanner != null)
+                    scanner.gameObject.SetActive(packet.IntArg != 0);
+                anim?.SetConbiniRegiScan(packet.FloatArg1 > 0.5f);
+                break;
+
+            case NpcAnimEventKind.FadeOutStart:
+                ApplyRemoteStateChange(npc, NpcStateModel.State.FadeOut);
+                break;
+
+            case NpcAnimEventKind.Teleport:
+                if (npc.Transform != null)
+                {
+                    float yRot = packet.IntArg / 100f;
+                    var pos = new Vector3(packet.FloatArg1, npc.Transform.position.y, packet.FloatArg2);
+                    npc.Transform.SetPositionAndRotation(pos, Quaternion.Euler(0f, yRot, 0f));
+                    tracked.TargetPosition = pos;
+                    tracked.TargetRotationY = yRot;
+                }
+                break;
+
+            case NpcAnimEventKind.SumahoLight:
+                if (npc.NpcComponent?.SmartphoneLight != null)
+                    npc.NpcComponent.SmartphoneLight.gameObject.SetActive(packet.IntArg != 0);
+                break;
+        }
+    }
+
+    private static void RegisterTrackedNpc(int netId, NpcController npc, NpcSpawnData data)
+    {
+        var tracked = new TrackedNpc
+        {
+            NetId = netId,
+            Controller = npc,
+            SpawnData = data,
+            TargetPosition = data.Position,
+            TargetRotationY = data.RotationY,
+            HasMotionSample = true,
+            LastPacketTime = Time.unscaledTime,
+        };
+        _netIdToNpc[netId] = tracked;
+        _ptrToTracked[npc.Pointer] = tracked;
+    }
+
+    private static void ApplyReplicaPostSpawn(NpcController npc, NpcSpawnData data)
+    {
+        var nca = npc.Nca;
+        var sm = nca?.StateModel;
+        var av = nca?.AvatarComponent;
+
+        if (sm != null)
+        {
+            sm.MoveSpeedScale = data.MoveSpeedScale;
+            sm.isSumahoWalk = data.IsSumahoWalk;
+            sm.IsHeadSet = data.IsHeadSet;
+            sm.IsGlassees = data.IsGlasses;
+            sm.AvatarSizeScale = data.AvatarSizeScale;
+        }
+
+        if (av != null)
+        {
+            if (av.transform != null)
+                av.transform.localScale = Vector3.one * data.AvatarSizeScale;
+            if (av.Headset != null)
+                av.Headset.gameObject.SetActive(data.IsHeadSet && data.FixedType == NpcStateModel.FixedType.None);
+            if (av.MeshGlasses != null)
+                av.MeshGlasses.gameObject.SetActive(data.IsGlasses);
+        }
+
+        if (npc.NpcComponent != null)
+        {
+            if (npc.NpcComponent.Smartphone != null)
+                npc.NpcComponent.Smartphone.gameObject.SetActive(data.IsSumahoWalk);
+            if (npc.NpcComponent.SmartphoneLight != null)
+                npc.NpcComponent.SmartphoneLight.gameObject.SetActive(data.IsSumahoWalk && !(GameState.GameStateData?.IsDaytime ?? true));
+        }
+
+        if (npc.Transform != null)
+            npc.Transform.SetPositionAndRotation(data.Position, Quaternion.Euler(0f, data.RotationY, 0f));
+
+        // Disable NavMeshAgent for replicated NPCs while another peer owns the stage
+        DisableNavAgentSafely(nca?.NavAgent);
+
+        if (data.State != NpcStateModel.State.Idle && data.State != NpcStateModel.State.FoundStranger)
+        {
+            ApplyRemoteStateChange(npc, data.State);
+            DisableNavAgentSafely(nca?.NavAgent);
+        }
+
+        if (data.IsConbiniClerk)
+        {
+            var conbini = StagePlopRegistry.Conbinis.Count > 0 ? StagePlopRegistry.Conbinis[0] : null;
+            if (conbini != null)
+                conbini.conbiniNpc = npc;
+        }
+    }
+
+    private static void ApplyRemoteStateChange(NpcController npc, NpcStateModel.State state)
+    {
+        NpcDetectionSyncManager.UnmarkLocalFoundStranger(npc);
+        IsApplyingRemoteState = true;
+        try
+        {
+            npc.ChangeState(state);
+        }
+        catch (Exception ex)
+        {
+            Plugin.Log.LogWarning($"[NpcSyncManager] Error applying remote state {state}: {ex.Message}");
+        }
+        finally
+        {
+            IsApplyingRemoteState = false;
+        }
+    }
+
+    private static void SendMotionBatch()
+    {
+        if (_netIdToNpc.Count == 0)
+            return;
+
+        _motionScratch.Clear();
+        foreach (var tracked in _netIdToNpc.Values)
+        {
+            var npc = tracked.Controller;
+            if (npc == null || !npc.IsAlive || npc.Transform == null)
+                continue;
+
+            var nca = npc.Nca;
+            var sm = nca?.StateModel;
+            var loco = nca?.NpcLocomotion;
+            var anim = nca?.NpcAnimationManager;
+            var vel = loco != null ? loco.moveV : Vector3.zero;
+            float spd = anim != null ? anim.GetCurrentMoveSpeed() : vel.magnitude;
+
+            _motionScratch.Add(new NpcMotionEntry
+            {
+                NetId = tracked.NetId,
+                Position = npc.Transform.position,
+                RotationY = npc.Transform.eulerAngles.y,
+                Velocity = vel,
+                MoveSpeed = spd,
+                State = sm != null ? (byte)sm.CurrentState : (byte)0,
+                IsWalking = spd > 0.05f,
+                IsTurnAround = sm != null && sm.CurrentState == NpcStateModel.State.TurnAround,
+                IsStop = spd <= 0.01f,
+            });
+        }
+
+        if (_motionScratch.Count == 0)
+            return;
+
+        // Chunk motion packets cleanly: 33B framing + 40B * 20 = 833B (< 1,023B LiteNetLib cap)
+        const int MaxPerBatch = 20;
+        for (int offset = 0; offset < _motionScratch.Count; offset += MaxPerBatch)
+        {
+            int count = Math.Min(MaxPerBatch, _motionScratch.Count - offset);
+            var batch = new PacketNpcStateBatch
+            {
+                Stage = StageOwnershipManager.CurrentStage,
+                Epoch = StageOwnershipManager.CurrentEpoch,
+                Sequence = ++_motionSequence,
+                States = _motionScratch.GetRange(offset, count),
+            };
+            batch.Send();
+        }
+    }
+
+    private static void InterpolateNonOwnerNpcs()
+    {
+        float dt = Time.deltaTime;
+        float posLerp = 1f - Mathf.Exp(-14f * dt);
+        float rotLerp = 1f - Mathf.Exp(-16f * dt);
+
+        foreach (var tracked in _netIdToNpc.Values)
+        {
+            if (!tracked.HasMotionSample || tracked.Controller == null || !tracked.Controller.IsAlive)
+                continue;
+
+            var tr = tracked.Controller.Transform;
+            if (tr == null)
+                continue;
+
+            float extrapDt = Mathf.Min(Time.unscaledTime - tracked.LastPacketTime, 0.12f);
+            Vector3 desiredPos = tracked.TargetPosition + tracked.TargetVelocity * extrapDt;
+
+            if ((desiredPos - tr.position).sqrMagnitude > PositionSnapThresholdSqr)
+                tr.position = desiredPos;
+            else
+                tr.position = Vector3.Lerp(tr.position, desiredPos, posLerp);
+
+            Quaternion currentRot = tr.rotation;
+            Quaternion targetRot = Quaternion.Euler(0f, tracked.TargetRotationY, 0f);
+            tr.rotation = Quaternion.Slerp(currentRot, targetRot, rotLerp);
+        }
+    }
+
+    private static void PruneDeadTrackedNpcs()
+    {
+        List<int>? deadIds = null;
+        foreach (var kv in _netIdToNpc)
+        {
+            if (kv.Value.Controller == null || !kv.Value.Controller.IsAlive)
+            {
+                deadIds ??= new List<int>();
+                deadIds.Add(kv.Key);
+            }
+        }
+
+        if (deadIds == null)
+            return;
+
+        for (int i = 0; i < deadIds.Count; i++)
+        {
+            if (_netIdToNpc.TryGetValue(deadIds[i], out var tracked))
+            {
+                _netIdToNpc.Remove(deadIds[i]);
+                if (tracked.Controller != null)
+                    _ptrToTracked.Remove(tracked.Controller.Pointer);
+                NpcDetectionSyncManager.OnNpcRemoved(deadIds[i]);
+            }
+        }
+    }
+
+    private static void OnStageOwnershipChanged(StageType stage, ulong newOwnerPeerId, uint epoch, bool wasOwner)
+    {
+        if (stage == StageType.None)
+            return;
+
+        bool isOwner = newOwnerPeerId == NetworkManager.LocalPeerId;
+        if (!wasOwner && isOwner)
+        {
+            PromoteLocalPeerToStageOwner();
+        }
+        else if (wasOwner && !isOwner)
+        {
+            DemoteLocalPeerFromStageOwner();
+        }
+    }
+
+    private static void PromoteLocalPeerToStageOwner()
+    {
+        var npcMgr = NpcManager.Instance;
+        if (npcMgr == null)
+            return;
+
+        if (_netIdToNpc.Count == 0 && SuppressedInitialStageSpawn)
+        {
+            SuppressedInitialStageSpawn = false;
+            Plugin.Log.LogInfo("[NpcSyncManager] Initial stage ownership resolved -> running vanilla stage spawn");
+            npcMgr.RepopNpc();
+
+            // Ambient spawners depend on StageController.<Start>b__32_1 having populated
+            // points/intervals (marked by isAlreadyInit == true). When ownership resolves
+            // early in <Start>b__32_0, wait for <Start>b__32_1 to run naturally next frame.
+            var sc = InGameManager.Instance?.CurrentStageController;
+            if (sc != null && sc.isAlreadyInit)
+            {
+                sc.talkNpcManager?.Spawn();
+                sc.sitNpcManager?.Spawn();
+                sc.pinponNpcManager?.Spawn();
+                sc.conbiniController?.Spawn();
+            }
+            return;
+        }
+
+        // Mid-stage promotion: seamlessly wake existing replicated NPCs & NavMeshAgents!
+        SuppressedInitialStageSpawn = false;
+        Plugin.Log.LogInfo($"[NpcSyncManager] Mid-stage promotion to Stage Owner: activating {_netIdToNpc.Count} NPCs");
+
+        List<NpcController>? fadeOutToRemove = null;
+        foreach (var tracked in _netIdToNpc.Values)
+        {
+            var npc = tracked.Controller;
+            if (npc == null || !npc.IsAlive)
+                continue;
+
+            var nca = npc.Nca;
+            var sm = nca?.StateModel;
+            if (nca == null || sm == null)
+                continue;
+
+            if (sm.CurrentState == NpcStateModel.State.FadeOut)
+            {
+                fadeOutToRemove ??= new List<NpcController>();
+                fadeOutToRemove.Add(npc);
+                continue;
+            }
+
+            if (sm.CurrentFixedType == NpcStateModel.FixedType.None || sm.CurrentFixedType == NpcStateModel.FixedType.Conbini)
+            {
+                // Non-owners do not replicate RouteData/token/interact targets, so normalize
+                // route-coupled transient states back to Idle before handing AI control back.
+                if (sm.CurrentState == NpcStateModel.State.WaitToken
+                    || sm.CurrentState == NpcStateModel.State.Interact
+                    || sm.CurrentState == NpcStateModel.State.TraceSexPlayer)
+                {
+                    sm.CurrentState = NpcStateModel.State.Idle;
+                    sm.BeforeState = NpcStateModel.State.Idle;
+                    sm.HasInteractToken = false;
+                    sm.CurrentRouteInteractType = default;
+                    sm.IsComeBackInteractFromFoundStranger = false;
+                }
+
+                ActivateNavAgentForOwner(npc, nca, sm);
+            }
+        }
+
+        if (fadeOutToRemove != null)
+        {
+            for (int i = 0; i < fadeOutToRemove.Count; i++)
+            {
+                var npc = fadeOutToRemove[i];
+                if (_ptrToTracked.TryGetValue(npc.Pointer, out var tracked))
+                {
+                    _netIdToNpc.Remove(tracked.NetId);
+                    _ptrToTracked.Remove(npc.Pointer);
+                    NpcDetectionSyncManager.OnNpcRemoved(tracked.NetId);
+                }
+                RemoveNpcFromManagerSafe(npcMgr, npc);
+            }
+        }
+    }
+
+    private static void DemoteLocalPeerFromStageOwner()
+    {
+        Plugin.Log.LogInfo("[NpcSyncManager] Demoted from Stage Owner: switching NPCs to hot-standby");
+        foreach (var tracked in _netIdToNpc.Values)
+        {
+            var npc = tracked.Controller;
+            if (npc != null && npc.IsAlive)
+                DisableNavAgentSafely(npc.Nca?.NavAgent);
+        }
+    }
+
+    internal static void DisableNavAgentSafely(NavMeshAgent? agent)
+    {
+        if (agent == null || !agent.enabled)
+            return;
+
+        agent.updatePosition = false;
+        agent.updateRotation = false;
+        agent.updateUpAxis = false;
+        agent.enabled = false;
+    }
+
+    internal static bool TryEnsureNavAgentOnNavMesh(NavMeshAgent? agent, Transform? npcTransform, bool enableIfDisabled)
+    {
+        if (agent == null || npcTransform == null || !agent.gameObject.activeInHierarchy)
+            return false;
+
+        if (!agent.enabled)
+        {
+            if (!enableIfDisabled)
+                return false;
+
+            if (!NavMesh.SamplePosition(npcTransform.position, out var hit, 4.0f, agent.areaMask))
+                return false;
+
+            npcTransform.position = hit.position;
+            agent.enabled = true;
+            if (!agent.Warp(hit.position))
+            {
+                DisableNavAgentSafely(agent);
+                return false;
+            }
+            return true;
+        }
+
+        if (agent.Warp(npcTransform.position))
+            return true;
+
+        if (enableIfDisabled
+            && NavMesh.SamplePosition(npcTransform.position, out var sampledHit, 4.0f, agent.areaMask)
+            && agent.Warp(sampledHit.position))
+        {
+            npcTransform.position = sampledHit.position;
+            return true;
+        }
+
+        return false;
+    }
+
+    private static void ActivateNavAgentForOwner(NpcController npc, NpcComponentAccessor nca, NpcStateModel sm)
+    {
+        var agent = nca.NavAgent;
+        TryEnsureNavAgentOnNavMesh(agent, npc.Transform, enableIfDisabled: true);
+
+        bool shouldWalk = sm.CurrentState == NpcStateModel.State.Idle
+            || sm.CurrentState == NpcStateModel.State.TraceSexPlayer;
+        nca.NpcLocomotion?.SetActiveNavAgent(shouldWalk);
+    }
+
+    private static void OnSnapshotRequestedForPeer(StageType stage, uint epoch, ulong targetPeerId)
+    {
+        if (stage != StageOwnershipManager.CurrentStage || !StageOwnershipManager.IsLocalStageOwner)
+            return;
+
+        SendSnapshotToPeer(targetPeerId, stage, epoch);
+    }
+
+    private static void OnLocalStageCleared(StageType oldStage)
+    {
+        ClearStageState();
+    }
+}

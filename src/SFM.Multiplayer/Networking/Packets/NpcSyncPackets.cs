@@ -1,0 +1,443 @@
+using System.Collections.Generic;
+using System.IO;
+using ExposureUnnoticed2.Master.Stage;
+using ExposureUnnoticed2.Object3D.NPC.Script;
+using SFM.Multiplayer.Attributes;
+using UnityEngine;
+
+namespace SFM.Multiplayer.Networking.Serialization.Packets;
+
+public enum NpcReactionKind : byte
+{
+    LookAt = 0,
+    TurnAround = 1,
+    BumpStagger = 2,
+    FoundStranger = 3,
+}
+
+public enum NpcAnimEventKind : byte
+{
+    StateChanged = 0,
+    StaggerTrigger = 1,
+    ChairAction = 2,
+    ConbiniScanner = 3,
+    FadeOutStart = 4,
+    Teleport = 5,
+    SumahoLight = 6,
+}
+
+public struct NpcSpawnData
+{
+    public int NetId;
+    public NpcStateModel.FixedType FixedType;
+    public NpcAvatarComponent.AvatarType AvatarType;
+    public byte PrefabIndex;
+    public byte BodyIndex;
+    public byte HairIndex;
+    public byte FaceIndex;
+    public bool IsHeadSet;
+    public bool IsGlasses;
+    public bool IsSumahoWalk;
+    public bool IsConbiniClerk;
+    public float AvatarSizeScale;
+    public float MoveSpeedScale;
+    public Vector3 Position;
+    public float RotationY;
+    public NpcStateModel.State State;
+    public bool IsInConbiniArea;
+    public bool IsInConbiniRegiWait;
+    public bool IsFadeOutStarted;
+
+    public void Write(BinaryWriter writer)
+    {
+        writer.Write(NetId);
+        writer.Write((byte)FixedType);
+        writer.Write((byte)AvatarType);
+        writer.Write(PrefabIndex);
+        writer.Write(BodyIndex);
+        writer.Write(HairIndex);
+        writer.Write(FaceIndex);
+        writer.Write(IsHeadSet);
+        writer.Write(IsGlasses);
+        writer.Write(IsSumahoWalk);
+        writer.Write(IsConbiniClerk);
+        writer.Write(AvatarSizeScale);
+        writer.Write(MoveSpeedScale);
+        writer.WriteVector3(Position);
+        writer.Write(RotationY);
+        writer.Write((byte)State);
+        writer.Write(IsInConbiniArea);
+        writer.Write(IsInConbiniRegiWait);
+        writer.Write(IsFadeOutStarted);
+    }
+
+    public static NpcSpawnData Read(BinaryReader reader)
+    {
+        return new NpcSpawnData
+        {
+            NetId = reader.ReadInt32(),
+            FixedType = (NpcStateModel.FixedType)reader.ReadByte(),
+            AvatarType = (NpcAvatarComponent.AvatarType)reader.ReadByte(),
+            PrefabIndex = reader.ReadByte(),
+            BodyIndex = reader.ReadByte(),
+            HairIndex = reader.ReadByte(),
+            FaceIndex = reader.ReadByte(),
+            IsHeadSet = reader.ReadBoolean(),
+            IsGlasses = reader.ReadBoolean(),
+            IsSumahoWalk = reader.ReadBoolean(),
+            IsConbiniClerk = reader.ReadBoolean(),
+            AvatarSizeScale = reader.ReadSingle(),
+            MoveSpeedScale = reader.ReadSingle(),
+            Position = reader.ReadVector3(),
+            RotationY = reader.ReadSingle(),
+            State = (NpcStateModel.State)reader.ReadByte(),
+            IsInConbiniArea = reader.ReadBoolean(),
+            IsInConbiniRegiWait = reader.ReadBoolean(),
+            IsFadeOutStarted = reader.ReadBoolean(),
+        };
+    }
+}
+
+public struct NpcMotionEntry
+{
+    public int NetId;
+    public Vector3 Position;
+    public float RotationY;
+    public Vector3 Velocity;
+    public float MoveSpeed;
+    public byte State;
+    public bool IsWalking;
+    public bool IsTurnAround;
+    public bool IsStop;
+
+    public void Write(BinaryWriter writer)
+    {
+        writer.Write(NetId);
+        writer.WriteVector3(Position);
+        writer.Write(RotationY);
+        writer.WriteVector3(Velocity);
+        writer.Write(MoveSpeed);
+        writer.Write(State);
+        writer.Write(IsWalking);
+        writer.Write(IsTurnAround);
+        writer.Write(IsStop);
+    }
+
+    public static NpcMotionEntry Read(BinaryReader reader)
+    {
+        return new NpcMotionEntry
+        {
+            NetId = reader.ReadInt32(),
+            Position = reader.ReadVector3(),
+            RotationY = reader.ReadSingle(),
+            Velocity = reader.ReadVector3(),
+            MoveSpeed = reader.ReadSingle(),
+            State = reader.ReadByte(),
+            IsWalking = reader.ReadBoolean(),
+            IsTurnAround = reader.ReadBoolean(),
+            IsStop = reader.ReadBoolean(),
+        };
+    }
+}
+
+[Packet(PacketType.NpcSnapshot, PacketChannel.Reliable, PacketTarget.Both)]
+public class PacketNpcSnapshot : BasePacket, IStageRoutedPacket
+{
+    public StageType Stage { get; set; }
+    public ulong SenderPeerId { get; set; }
+    public ulong TargetPeerId { get; set; }
+    public uint Epoch;
+    public List<NpcSpawnData> Npcs = new();
+
+    public override void Serialize(BinaryWriter writer)
+    {
+        writer.Write((byte)Stage);
+        writer.Write(SenderPeerId);
+        writer.Write(TargetPeerId);
+        writer.Write(Epoch);
+        writer.Write((ushort)Npcs.Count);
+        for (int i = 0; i < Npcs.Count; i++)
+            Npcs[i].Write(writer);
+    }
+
+    public static PacketNpcSnapshot Deserialize(BinaryReader reader)
+    {
+        var packet = new PacketNpcSnapshot
+        {
+            Stage = (StageType)reader.ReadByte(),
+            SenderPeerId = reader.ReadUInt64(),
+            TargetPeerId = reader.ReadUInt64(),
+            Epoch = reader.ReadUInt32(),
+        };
+        ushort count = reader.ReadUInt16();
+        packet.Npcs = new List<NpcSpawnData>(count);
+        for (int i = 0; i < count; i++)
+            packet.Npcs.Add(NpcSpawnData.Read(reader));
+        return packet;
+    }
+}
+
+[Packet(PacketType.NpcSpawn, PacketChannel.Reliable, PacketTarget.Both)]
+public class PacketNpcSpawn : BasePacket, IStageRoutedPacket
+{
+    public StageType Stage { get; set; }
+    public ulong SenderPeerId { get; set; }
+    public ulong TargetPeerId { get; set; }
+    public uint Epoch;
+    public NpcSpawnData Npc;
+
+    public override void Serialize(BinaryWriter writer)
+    {
+        writer.Write((byte)Stage);
+        writer.Write(SenderPeerId);
+        writer.Write(TargetPeerId);
+        writer.Write(Epoch);
+        Npc.Write(writer);
+    }
+
+    public static PacketNpcSpawn Deserialize(BinaryReader reader)
+    {
+        return new PacketNpcSpawn
+        {
+            Stage = (StageType)reader.ReadByte(),
+            SenderPeerId = reader.ReadUInt64(),
+            TargetPeerId = reader.ReadUInt64(),
+            Epoch = reader.ReadUInt32(),
+            Npc = NpcSpawnData.Read(reader),
+        };
+    }
+}
+
+[Packet(PacketType.NpcStateBatch, PacketChannel.Unreliable, PacketTarget.Both)]
+public class PacketNpcStateBatch : BasePacket, IStageRoutedPacket
+{
+    public StageType Stage { get; set; }
+    public ulong SenderPeerId { get; set; }
+    public ulong TargetPeerId { get; set; }
+    public uint Epoch;
+    public uint Sequence;
+    public List<NpcMotionEntry> States = new();
+
+    public override void Serialize(BinaryWriter writer)
+    {
+        writer.Write((byte)Stage);
+        writer.Write(SenderPeerId);
+        writer.Write(TargetPeerId);
+        writer.Write(Epoch);
+        writer.Write(Sequence);
+        writer.Write((ushort)States.Count);
+        for (int i = 0; i < States.Count; i++)
+            States[i].Write(writer);
+    }
+
+    public static PacketNpcStateBatch Deserialize(BinaryReader reader)
+    {
+        var packet = new PacketNpcStateBatch
+        {
+            Stage = (StageType)reader.ReadByte(),
+            SenderPeerId = reader.ReadUInt64(),
+            TargetPeerId = reader.ReadUInt64(),
+            Epoch = reader.ReadUInt32(),
+            Sequence = reader.ReadUInt32(),
+        };
+        ushort count = reader.ReadUInt16();
+        packet.States = new List<NpcMotionEntry>(count);
+        for (int i = 0; i < count; i++)
+            packet.States.Add(NpcMotionEntry.Read(reader));
+        return packet;
+    }
+}
+
+[Packet(PacketType.NpcDespawn, PacketChannel.Reliable, PacketTarget.Both)]
+public class PacketNpcDespawn : BasePacket, IStageRoutedPacket
+{
+    public StageType Stage { get; set; }
+    public ulong SenderPeerId { get; set; }
+    public ulong TargetPeerId { get; set; }
+    public uint Epoch;
+    public int NetId;
+
+    public override void Serialize(BinaryWriter writer)
+    {
+        writer.Write((byte)Stage);
+        writer.Write(SenderPeerId);
+        writer.Write(TargetPeerId);
+        writer.Write(Epoch);
+        writer.Write(NetId);
+    }
+
+    public static PacketNpcDespawn Deserialize(BinaryReader reader)
+    {
+        return new PacketNpcDespawn
+        {
+            Stage = (StageType)reader.ReadByte(),
+            SenderPeerId = reader.ReadUInt64(),
+            TargetPeerId = reader.ReadUInt64(),
+            Epoch = reader.ReadUInt32(),
+            NetId = reader.ReadInt32(),
+        };
+    }
+}
+
+[Packet(PacketType.NpcAnimationEvent, PacketChannel.Reliable, PacketTarget.Both)]
+public class PacketNpcAnimationEvent : BasePacket, IStageRoutedPacket
+{
+    public StageType Stage { get; set; }
+    public ulong SenderPeerId { get; set; }
+    public ulong TargetPeerId { get; set; }
+    public uint Epoch;
+    public int NetId;
+    public NpcAnimEventKind EventKind;
+    public int IntArg;
+    public float FloatArg1;
+    public float FloatArg2;
+
+    public override void Serialize(BinaryWriter writer)
+    {
+        writer.Write((byte)Stage);
+        writer.Write(SenderPeerId);
+        writer.Write(TargetPeerId);
+        writer.Write(Epoch);
+        writer.Write(NetId);
+        writer.Write((byte)EventKind);
+        writer.Write(IntArg);
+        writer.Write(FloatArg1);
+        writer.Write(FloatArg2);
+    }
+
+    public static PacketNpcAnimationEvent Deserialize(BinaryReader reader)
+    {
+        return new PacketNpcAnimationEvent
+        {
+            Stage = (StageType)reader.ReadByte(),
+            SenderPeerId = reader.ReadUInt64(),
+            TargetPeerId = reader.ReadUInt64(),
+            Epoch = reader.ReadUInt32(),
+            NetId = reader.ReadInt32(),
+            EventKind = (NpcAnimEventKind)reader.ReadByte(),
+            IntArg = reader.ReadInt32(),
+            FloatArg1 = reader.ReadSingle(),
+            FloatArg2 = reader.ReadSingle(),
+        };
+    }
+}
+
+[Packet(PacketType.NpcReactionRequest, PacketChannel.Reliable, PacketTarget.Both)]
+public class PacketNpcReactionRequest : BasePacket, IStageRoutedPacket
+{
+    public StageType Stage { get; set; }
+    public ulong SenderPeerId { get; set; }
+    public ulong TargetPeerId { get; set; }
+    public uint Epoch;
+    public int NetId;
+    public NpcReactionKind Kind;
+    public float Strangeness;
+    public float BumpX;
+    public float BumpY;
+    public bool IsFromFront;
+    public Vector3 TargetPosition;
+
+    public override void Serialize(BinaryWriter writer)
+    {
+        writer.Write((byte)Stage);
+        writer.Write(SenderPeerId);
+        writer.Write(TargetPeerId);
+        writer.Write(Epoch);
+        writer.Write(NetId);
+        writer.Write((byte)Kind);
+        writer.Write(Strangeness);
+        writer.Write(BumpX);
+        writer.Write(BumpY);
+        writer.Write(IsFromFront);
+        writer.WriteVector3(TargetPosition);
+    }
+
+    public static PacketNpcReactionRequest Deserialize(BinaryReader reader)
+    {
+        return new PacketNpcReactionRequest
+        {
+            Stage = (StageType)reader.ReadByte(),
+            SenderPeerId = reader.ReadUInt64(),
+            TargetPeerId = reader.ReadUInt64(),
+            Epoch = reader.ReadUInt32(),
+            NetId = reader.ReadInt32(),
+            Kind = (NpcReactionKind)reader.ReadByte(),
+            Strangeness = reader.ReadSingle(),
+            BumpX = reader.ReadSingle(),
+            BumpY = reader.ReadSingle(),
+            IsFromFront = reader.ReadBoolean(),
+            TargetPosition = reader.ReadVector3(),
+        };
+    }
+}
+
+[Packet(PacketType.NpcLookAtSync, PacketChannel.Unreliable, PacketTarget.Both)]
+public class PacketNpcLookAtSync : BasePacket, IStageRoutedPacket
+{
+    public StageType Stage { get; set; }
+    public ulong SenderPeerId { get; set; }
+    public ulong TargetPeerId { get; set; }
+    public uint Epoch;
+    public int NetId;
+    public bool IsActive;
+    public ulong LookAtTargetPeerId;
+    public Vector3 FallbackWorldPos;
+    public byte LookAtLayer;
+
+    public override void Serialize(BinaryWriter writer)
+    {
+        writer.Write((byte)Stage);
+        writer.Write(SenderPeerId);
+        writer.Write(TargetPeerId);
+        writer.Write(Epoch);
+        writer.Write(NetId);
+        writer.Write(IsActive);
+        writer.Write(LookAtTargetPeerId);
+        writer.WriteVector3(FallbackWorldPos);
+        writer.Write(LookAtLayer);
+    }
+
+    public static PacketNpcLookAtSync Deserialize(BinaryReader reader)
+    {
+        return new PacketNpcLookAtSync
+        {
+            Stage = (StageType)reader.ReadByte(),
+            SenderPeerId = reader.ReadUInt64(),
+            TargetPeerId = reader.ReadUInt64(),
+            Epoch = reader.ReadUInt32(),
+            NetId = reader.ReadInt32(),
+            IsActive = reader.ReadBoolean(),
+            LookAtTargetPeerId = reader.ReadUInt64(),
+            FallbackWorldPos = reader.ReadVector3(),
+            LookAtLayer = reader.ReadByte(),
+        };
+    }
+}
+
+[Packet(PacketType.NpcCaughtNotify, PacketChannel.Reliable, PacketTarget.Both)]
+public class PacketNpcCaughtNotify : BasePacket, IPlayerPacket
+{
+    public ulong PeerId { get; set; }
+    public StageType Stage;
+    public int NetId;
+    public bool IsCleared;
+
+    public override void Serialize(BinaryWriter writer)
+    {
+        writer.Write(PeerId);
+        writer.Write((byte)Stage);
+        writer.Write(NetId);
+        writer.Write(IsCleared);
+    }
+
+    public static PacketNpcCaughtNotify Deserialize(BinaryReader reader)
+    {
+        return new PacketNpcCaughtNotify
+        {
+            PeerId = reader.ReadUInt64(),
+            Stage = (StageType)reader.ReadByte(),
+            NetId = reader.ReadInt32(),
+            IsCleared = reader.ReadBoolean(),
+        };
+    }
+}

@@ -25,7 +25,22 @@ public enum PacketType : ushort
     PlacedObjectRemove = 201,
     PlacedObjectsSync = 202,
 
-    // 300 - 399 NPCs (Model, Color, Handling, Pathing, Detection, etc)
+    // 300 - 399 NPCs, Stage Ownership, Ambient & World Time
+    StageOwnershipSync = 300,
+    WorldTimeSync = 301,
+
+    NpcSnapshot = 310,
+    NpcSpawn = 311,
+    NpcStateBatch = 312,
+    NpcDespawn = 313,
+    NpcAnimationEvent = 314,
+    NpcReactionRequest = 315,
+    NpcLookAtSync = 316,
+    NpcCaughtNotify = 317,
+
+    AmbientSnapshot = 330,
+    AmbientEvent = 331,
+    FacilityInteract = 332,
 }
 
 public enum PacketChannel

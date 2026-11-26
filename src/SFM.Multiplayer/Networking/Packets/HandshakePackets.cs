@@ -47,6 +47,7 @@ public class PacketClientJoinResponse : BasePacket
     public ulong HostPeerId;
     public string HostPlayerName = string.Empty;
     public StageType HostStage;
+    public bool IsDaytime = true;
     public List<PeerInfoSnapshot> ExistingPeers = new();
 
     public override void Serialize(BinaryWriter writer)
@@ -59,6 +60,7 @@ public class PacketClientJoinResponse : BasePacket
             writer.Write(HostPeerId);
             writer.Write(HostPlayerName);
             writer.Write((byte)HostStage);
+            writer.Write(IsDaytime);
 
             writer.Write(ExistingPeers.Count);
             for (int i = 0; i < ExistingPeers.Count; i++)
@@ -83,6 +85,7 @@ public class PacketClientJoinResponse : BasePacket
             response.HostPeerId = reader.ReadUInt64();
             response.HostPlayerName = reader.ReadString();
             response.HostStage = (StageType)reader.ReadByte();
+            response.IsDaytime = reader.ReadBoolean();
 
             int count = reader.ReadInt32();
             response.ExistingPeers = new List<PeerInfoSnapshot>(count);

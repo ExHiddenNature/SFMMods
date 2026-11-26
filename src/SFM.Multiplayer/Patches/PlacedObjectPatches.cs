@@ -88,13 +88,24 @@ public static class PlacedObjectPatches
     {
         try
         {
+            StageOwnershipManager.ApplyPendingWorldTimeIfAny();
+            StagePlopRegistry.RebuildForCurrentStage();
+            StageOwnershipManager.OnLocalStageReady(NetworkManager.LocalStage);
             NetworkManager.NotifyLocalStageChanged(NetworkManager.LocalStage);
+        }
+        catch (Exception ex)
+        {
+            Plugin.Log.LogError($"[PlacedObjectPatches] Error in StageController_StartInit_Postfix (ownership/sync): {ex}");
+        }
+
+        try
+        {
             RemotePlayerManager.OnStageReady();
             PlacedObjectSyncManager.RefreshStageVisuals();
         }
         catch (Exception ex)
         {
-            Plugin.Log.LogError($"[PlacedObjectPatches] Error in StageController_StartInit_Postfix: {ex}");
+            Plugin.Log.LogError($"[PlacedObjectPatches] Error in StageController_StartInit_Postfix (visuals): {ex}");
         }
     }
 
@@ -108,10 +119,15 @@ public static class PlacedObjectPatches
             if (current != null && current != __instance)
                 return;
 
-            NetworkManager.NotifyLocalStageChanged(StageType.None);
+            // Clear local stage state before broadcasting stage exit so Host promotions
+            // on the departing stage do not demote NPCs about to be destroyed.
             RemotePlayerManager.OnStageUnloading();
             PlacedObjectSyncManager.ClearVisuals();
             DummyPlayerManager.ClearSceneDummies();
+            NpcSyncManager.ClearStageState();
+            AmbientSyncManager.ClearStageState();
+            StagePlopRegistry.Clear();
+            NetworkManager.NotifyLocalStageChanged(StageType.None);
         }
         catch (Exception ex)
         {
@@ -125,9 +141,13 @@ public static class PlacedObjectPatches
     {
         try
         {
-            NetworkManager.NotifyLocalStageChanged(StageType.None);
             RemotePlayerManager.ClearSceneInstances();
             DummyPlayerManager.ClearSceneDummies();
+            NpcSyncManager.ClearStageState();
+            AmbientSyncManager.ClearStageState();
+            StagePlopRegistry.Clear();
+            NetworkManager.NotifyLocalStageChanged(StageType.None);
+            StageOwnershipManager.ClientOnLocalStageLeft(StageType.None);
         }
         catch (Exception ex)
         {
