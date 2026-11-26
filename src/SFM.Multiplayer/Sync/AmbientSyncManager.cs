@@ -4,6 +4,7 @@ using ExposureUnnoticed2.Master.Stage;
 using ExposureUnnoticed2.Object3D.NPC.Script;
 using ExposureUnnoticed2.Object3D.NpcCar;
 using ExposureUnnoticed2.Object3D.Player.Scripts;
+using ExposureUnnoticed2.Object3D.ScenePlops.AutoDoor;
 using ExposureUnnoticed2.Object3D.ScenePlops.ChairSitController;
 using ExposureUnnoticed2.Object3D.ScenePlops.CommonDoor;
 using ExposureUnnoticed2.Object3D.ScenePlops.Conbini;
@@ -45,10 +46,14 @@ public static class AmbientSyncManager
     private const byte ConbiniActionEnterSound = 0;
     private const byte ConbiniActionRegiEnd = 1;
 
+    private const byte AutoDoorActionExit = 0;
+    private const byte AutoDoorActionEnter = 1;
+
     private static readonly Dictionary<int, NpcCarController> _netIdToCar = new();
     private static readonly Dictionary<IntPtr, int> _carPtrToNetId = new();
     private static readonly Dictionary<int, ulong> _remoteWasherOwners = new();
     private static readonly Dictionary<IntPtr, float> _pendingSnapshotWashTimes = new();
+    private static readonly Dictionary<int, HashSet<ulong>> _remoteAutoDoorOccupants = new();
     private static int _nextCarNetId = 1;
 
     public static bool IsApplyingFacilitySync { get; private set; }
@@ -92,6 +97,7 @@ public static class AmbientSyncManager
         _carPtrToNetId.Clear();
         _remoteWasherOwners.Clear();
         _pendingSnapshotWashTimes.Clear();
+        _remoteAutoDoorOccupants.Clear();
         _nextCarNetId = 1;
         IsApplyingFacilitySync = false;
         IsApplyingAmbientSync = false;
@@ -330,6 +336,18 @@ public static class AmbientSyncManager
         SendFacilityPacket(FacilityKind.CommonDoor, idx, DoorActionSetLocked, 0, 0f, isLocked);
     }
 
+    public static void BroadcastAutoDoorPresence(AutoDoorController door, bool entered)
+    {
+        if (!ShouldBroadcastFacility())
+            return;
+
+        int idx = StagePlopRegistry.GetIndex(door);
+        if (idx < 0)
+            return;
+
+        SendFacilityPacket(FacilityKind.AutoDoor, idx, entered ? AutoDoorActionEnter : AutoDoorActionExit, 0, 0f, entered);
+    }
+
     public static void BroadcastPinponDoorState(PinponDoorController door, PinponDoorController.State state)
     {
         if (!ShouldBroadcastFacility())
@@ -535,6 +553,46 @@ public static class AmbientSyncManager
             });
         }
 
+        var autoDoors = StagePlopRegistry.AutoDoors;
+        var localPlayerGo = PlayerController.Instance?.Pca?.GameObject;
+        for (int i = 0; i < autoDoors.Count; i++)
+        {
+            var d = autoDoors[i];
+            if (d == null) continue;
+
+            ulong ownerPeerId = 0;
+            if (localPlayerGo != null && d.inAreaObjectSet != null && d.inAreaObjectSet.Contains(localPlayerGo))
+            {
+                ownerPeerId = NetworkManager.LocalPeerId;
+            }
+            else if (_remoteAutoDoorOccupants.TryGetValue(i, out var occupants))
+            {
+                foreach (ulong occ in occupants)
+                {
+                    if (occ != 0)
+                    {
+                        ownerPeerId = occ;
+                        break;
+                    }
+                }
+            }
+
+            float remainTime = d.closeStartRemainTime;
+            float currentOpen = d.openValue != null ? d.openValue.Current : 0f;
+            if (ownerPeerId == 0 && remainTime <= 0f && currentOpen <= 0.01f)
+                continue;
+
+            snapshot.Facilities.Add(new FacilityStateData
+            {
+                Kind = FacilityKind.AutoDoor,
+                PlopIndex = i,
+                BoolArg1 = ownerPeerId != 0,
+                BoolArg2 = currentOpen > 0.5f,
+                FloatArg = remainTime,
+                OwnerPeerId = ownerPeerId,
+            });
+        }
+
         var washers = StagePlopRegistry.Washers;
         for (int i = 0; i < washers.Count; i++)
         {
@@ -642,6 +700,12 @@ public static class AmbientSyncManager
                     var el = StagePlopRegistry.GetElevator(f.PlopIndex);
                     if (el != null && f.IntArg != el.CurrentFloor)
                         el.OnPressFloor(f.IntArg);
+                }
+                else if (f.Kind == FacilityKind.AutoDoor)
+                {
+                    var autoDoor = StagePlopRegistry.GetAutoDoor(f.PlopIndex);
+                    if (autoDoor != null)
+                        ApplyAutoDoorSnapshot(f.PlopIndex, autoDoor, f);
                 }
             }
 
@@ -831,6 +895,14 @@ public static class AmbientSyncManager
                         elevator.PressEntranceByNpc(packet.IntArg, packet.BoolArg);
                     break;
                 }
+
+                case FacilityKind.AutoDoor:
+                {
+                    var autoDoor = StagePlopRegistry.GetAutoDoor(packet.PlopIndex);
+                    if (autoDoor == null) return;
+                    ApplyRemoteAutoDoorPresence(packet.PlopIndex, autoDoor, senderPeerId, packet.Action == AutoDoorActionEnter);
+                    break;
+                }
             }
         }
         finally
@@ -1018,9 +1090,65 @@ public static class AmbientSyncManager
             EnsureWasherInNpcTargetList(washer);
     }
 
+    public static bool HasRemoteAutoDoorOccupant(AutoDoorController? door)
+    {
+        if (!NetworkManager.IsConnected || door == null || _remoteAutoDoorOccupants.Count == 0)
+            return false;
+
+        int idx = StagePlopRegistry.GetIndex(door);
+        if (idx < 0 || !_remoteAutoDoorOccupants.TryGetValue(idx, out var occupants) || occupants.Count == 0)
+            return false;
+
+        var currentStage = StageOwnershipManager.CurrentStage;
+        List<ulong>? stale = null;
+        foreach (ulong peerId in occupants)
+        {
+            if (peerId == 0 || peerId == NetworkManager.LocalPeerId
+                || !NetworkManager.Peers.TryGetValue(peerId, out var peer)
+                || currentStage == StageType.None
+                || peer.CurrentStage != currentStage)
+            {
+                stale ??= new List<ulong>();
+                stale.Add(peerId);
+            }
+        }
+
+        if (stale != null)
+        {
+            for (int i = 0; i < stale.Count; i++)
+                occupants.Remove(stale[i]);
+            if (occupants.Count == 0)
+                _remoteAutoDoorOccupants.Remove(idx);
+        }
+
+        return occupants.Count > 0;
+    }
+
     public static void OnPeerLeftCurrentStage(ulong peerId)
     {
-        if (peerId == 0 || peerId == NetworkManager.LocalPeerId || _remoteWasherOwners.Count == 0)
+        if (peerId == 0 || peerId == NetworkManager.LocalPeerId)
+            return;
+
+        if (_remoteAutoDoorOccupants.Count > 0)
+        {
+            List<int>? emptyDoors = null;
+            foreach (var kv in _remoteAutoDoorOccupants)
+            {
+                if (kv.Value.Remove(peerId) && kv.Value.Count == 0)
+                {
+                    emptyDoors ??= new List<int>();
+                    emptyDoors.Add(kv.Key);
+                }
+            }
+
+            if (emptyDoors != null)
+            {
+                for (int i = 0; i < emptyDoors.Count; i++)
+                    _remoteAutoDoorOccupants.Remove(emptyDoors[i]);
+            }
+        }
+
+        if (_remoteWasherOwners.Count == 0)
             return;
 
         var ownedWasherIndices = new List<int>();
@@ -1043,6 +1171,52 @@ public static class AmbientSyncManager
             if (!StageOwnershipManager.ShouldSuppressLocalSimulation)
                 EnsureWasherInNpcTargetList(washer);
         }
+    }
+
+    private static void ApplyRemoteAutoDoorPresence(int plopIndex, AutoDoorController door, ulong senderPeerId, bool entered)
+    {
+        if (senderPeerId == 0 || senderPeerId == NetworkManager.LocalPeerId)
+            return;
+
+        if (entered)
+        {
+            if (!_remoteAutoDoorOccupants.TryGetValue(plopIndex, out var occupants))
+            {
+                occupants = new HashSet<ulong>();
+                _remoteAutoDoorOccupants[plopIndex] = occupants;
+            }
+            occupants.Add(senderPeerId);
+            door.closeStartRemainTime = 5.0f;
+            return;
+        }
+
+        if (_remoteAutoDoorOccupants.TryGetValue(plopIndex, out var existing))
+        {
+            existing.Remove(senderPeerId);
+            if (existing.Count == 0)
+                _remoteAutoDoorOccupants.Remove(plopIndex);
+        }
+    }
+
+    private static void ApplyAutoDoorSnapshot(int plopIndex, AutoDoorController door, FacilityStateData f)
+    {
+        if (f.BoolArg1 && f.OwnerPeerId != 0 && f.OwnerPeerId != NetworkManager.LocalPeerId)
+        {
+            if (!_remoteAutoDoorOccupants.TryGetValue(plopIndex, out var occupants))
+            {
+                occupants = new HashSet<ulong>();
+                _remoteAutoDoorOccupants[plopIndex] = occupants;
+            }
+            occupants.Add(f.OwnerPeerId);
+            door.closeStartRemainTime = Math.Max(door.closeStartRemainTime, 5.0f);
+        }
+        else if (f.FloatArg > 0f)
+        {
+            door.closeStartRemainTime = Math.Max(door.closeStartRemainTime, f.FloatArg);
+        }
+
+        if (f.BoolArg2 && door.openValue != null && door.openValue.Current < 0.5f)
+            door.openValue.Current = 1.0f;
     }
 
     private static void ApplyWasherSnapshot(int plopIndex, WasherMachineController washer, FacilityStateData f, ulong snapshotSenderPeerId)

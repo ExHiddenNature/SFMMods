@@ -1,6 +1,8 @@
 using System;
 using ExposureUnnoticed2.Object3D.NPC.Script;
 using ExposureUnnoticed2.Object3D.NpcCar;
+using ExposureUnnoticed2.Object3D.Player.Scripts;
+using ExposureUnnoticed2.Object3D.ScenePlops.AutoDoor;
 using ExposureUnnoticed2.Object3D.ScenePlops.CommonDoor;
 using ExposureUnnoticed2.Object3D.ScenePlops.Conbini;
 using ExposureUnnoticed2.Object3D.ScenePlops.Elevator;
@@ -15,6 +17,7 @@ using HarmonyLib;
 using SFM.Multiplayer.Core;
 using SFM.Multiplayer.Networking;
 using SFM.Multiplayer.Sync;
+using UnityEngine;
 
 namespace SFM.Multiplayer.Patches;
 
@@ -395,5 +398,63 @@ public static class AmbientSyncPatches
     {
         if (__instance != null)
             AmbientSyncManager.BroadcastElevatorPressByNpc(__instance, floor, isUp);
+    }
+
+    private static bool IsLocalPlayerAutoDoorCollider(Collider? collider, out GameObject? localPlayerGo)
+    {
+        localPlayerGo = PlayerController.Instance?.Pca?.GameObject;
+        return collider != null && localPlayerGo != null && collider.gameObject == localPlayerGo;
+    }
+
+    [HarmonyPatch(typeof(AutoDoorController), nameof(AutoDoorController.Update))]
+    [HarmonyPrefix]
+    public static void AutoDoorController_Update_Prefix(AutoDoorController __instance)
+    {
+        if (__instance != null && AmbientSyncManager.HasRemoteAutoDoorOccupant(__instance))
+            __instance.closeStartRemainTime = 5.0f;
+    }
+
+    [HarmonyPatch(typeof(AutoDoorController), nameof(AutoDoorController.OnTriggerEnter))]
+    [HarmonyPrefix]
+    public static void AutoDoorController_OnTriggerEnter_Prefix(AutoDoorController __instance, Collider collider, out bool __state)
+    {
+        __state = __instance != null
+            && IsLocalPlayerAutoDoorCollider(collider, out var localPlayerGo)
+            && __instance.inAreaObjectSet != null
+            && __instance.inAreaObjectSet.Contains(localPlayerGo);
+    }
+
+    [HarmonyPatch(typeof(AutoDoorController), nameof(AutoDoorController.OnTriggerEnter))]
+    [HarmonyPostfix]
+    public static void AutoDoorController_OnTriggerEnter_Postfix(AutoDoorController __instance, Collider collider, bool __state)
+    {
+        if (__instance == null || !IsLocalPlayerAutoDoorCollider(collider, out var localPlayerGo))
+            return;
+
+        bool isNowInSet = __instance.inAreaObjectSet != null && __instance.inAreaObjectSet.Contains(localPlayerGo);
+        if (!__state && isNowInSet)
+            AmbientSyncManager.BroadcastAutoDoorPresence(__instance, entered: true);
+    }
+
+    [HarmonyPatch(typeof(AutoDoorController), nameof(AutoDoorController.OnTriggerExit))]
+    [HarmonyPrefix]
+    public static void AutoDoorController_OnTriggerExit_Prefix(AutoDoorController __instance, Collider collider, out bool __state)
+    {
+        __state = __instance != null
+            && IsLocalPlayerAutoDoorCollider(collider, out var localPlayerGo)
+            && __instance.inAreaObjectSet != null
+            && __instance.inAreaObjectSet.Contains(localPlayerGo);
+    }
+
+    [HarmonyPatch(typeof(AutoDoorController), nameof(AutoDoorController.OnTriggerExit))]
+    [HarmonyPostfix]
+    public static void AutoDoorController_OnTriggerExit_Postfix(AutoDoorController __instance, Collider collider, bool __state)
+    {
+        if (__instance == null || !IsLocalPlayerAutoDoorCollider(collider, out var localPlayerGo))
+            return;
+
+        bool isNowInSet = __instance.inAreaObjectSet != null && __instance.inAreaObjectSet.Contains(localPlayerGo);
+        if (__state && !isNowInSet)
+            AmbientSyncManager.BroadcastAutoDoorPresence(__instance, entered: false);
     }
 }

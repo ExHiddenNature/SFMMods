@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
+using ExposureUnnoticed2.Object3D.ScenePlops.AutoDoor;
 using ExposureUnnoticed2.Object3D.ScenePlops.ChairSitController;
 using ExposureUnnoticed2.Object3D.ScenePlops.CommonDoor;
 using ExposureUnnoticed2.Object3D.ScenePlops.Conbini;
@@ -119,6 +120,7 @@ public static class StagePlopRegistry
 
     private static readonly PlopMap<CommonDoorController> _commonDoors = new();
     private static readonly PlopMap<PinponDoorController> _pinponDoors = new();
+    private static readonly PlopMap<AutoDoorController> _autoDoors = new();
     private static readonly PlopMap<ToiletController> _toilets = new();
     private static readonly PlopMap<WasherMachineController> _washers = new();
     private static readonly PlopMap<ConbiniController> _conbinis = new();
@@ -130,6 +132,7 @@ public static class StagePlopRegistry
 
     public static IReadOnlyList<CommonDoorController> CommonDoors => EnsureBuilt(_commonDoors);
     public static IReadOnlyList<PinponDoorController> PinponDoors => EnsureBuilt(_pinponDoors);
+    public static IReadOnlyList<AutoDoorController> AutoDoors => EnsureBuilt(_autoDoors);
     public static IReadOnlyList<ToiletController> Toilets => EnsureBuilt(_toilets);
     public static IReadOnlyList<WasherMachineController> Washers => EnsureBuilt(_washers);
     public static IReadOnlyList<ConbiniController> Conbinis => EnsureBuilt(_conbinis);
@@ -144,6 +147,7 @@ public static class StagePlopRegistry
 
         _commonDoors.Rebuild(root);
         _pinponDoors.Rebuild(root);
+        _autoDoors.Rebuild(root);
         _toilets.Rebuild(root);
         _washers.Rebuild(root);
         _conbinis.Rebuild(root);
@@ -157,6 +161,7 @@ public static class StagePlopRegistry
     {
         _commonDoors.Clear();
         _pinponDoors.Clear();
+        _autoDoors.Clear();
         _toilets.Clear();
         _washers.Clear();
         _conbinis.Clear();
@@ -168,6 +173,7 @@ public static class StagePlopRegistry
 
     public static int GetIndex(CommonDoorController? c) { EnsureBuilt(); return _commonDoors.GetIndex(c); }
     public static int GetIndex(PinponDoorController? c) { EnsureBuilt(); return _pinponDoors.GetIndex(c); }
+    public static int GetIndex(AutoDoorController? c) { EnsureBuilt(); return _autoDoors.GetIndex(c); }
     public static int GetIndex(ToiletController? c) { EnsureBuilt(); return _toilets.GetIndex(c); }
     public static int GetIndex(WasherMachineController? c) { EnsureBuilt(); return _washers.GetIndex(c); }
     public static int GetIndex(ConbiniController? c) { EnsureBuilt(); return _conbinis.GetIndex(c); }
@@ -177,6 +183,7 @@ public static class StagePlopRegistry
 
     public static CommonDoorController? GetCommonDoor(int idx) { EnsureBuilt(); return _commonDoors.GetByIndex(idx); }
     public static PinponDoorController? GetPinponDoor(int idx) { EnsureBuilt(); return _pinponDoors.GetByIndex(idx); }
+    public static AutoDoorController? GetAutoDoor(int idx) { EnsureBuilt(); return _autoDoors.GetByIndex(idx); }
     public static ToiletController? GetToilet(int idx) { EnsureBuilt(); return _toilets.GetByIndex(idx); }
     public static WasherMachineController? GetWasher(int idx) { EnsureBuilt(); return _washers.GetByIndex(idx); }
     public static ConbiniController? GetConbini(int idx) { EnsureBuilt(); return _conbinis.GetByIndex(idx); }
