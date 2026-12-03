@@ -48,6 +48,7 @@ public static class NpcSyncManager
 
     private static int _nextNpcNetId = 1;
     private static uint _motionSequence;
+    private static uint _lastAppliedSnapshotEpoch;
     private static float _nextMotionSendTime;
     private static bool _deferFixedSpawnPackets;
 
@@ -55,6 +56,12 @@ public static class NpcSyncManager
     public static bool IsApplyingRemoteState { get; private set; }
     public static NpcSpawnData? ForcedSpawnData { get; private set; }
     public static bool SuppressedInitialStageSpawn { get; set; }
+
+    public static bool HasActiveReplicasForCurrentStage()
+        => NetworkManager.IsConnected
+        && !StageOwnershipManager.IsLocalStageOwner
+        && StageOwnershipManager.CurrentStage != StageType.None
+        && _netIdToNpc.Count > 0;
 
     public static void Initialize()
     {
@@ -88,6 +95,7 @@ public static class NpcSyncManager
         _deferFixedSpawnPackets = false;
         _nextNpcNetId = 1;
         _motionSequence = 0;
+        _lastAppliedSnapshotEpoch = 0;
         SuppressedInitialStageSpawn = false;
         ForcedSpawnData = null;
         IsApplyingRemoteSpawn = false;
@@ -764,9 +772,9 @@ public static class NpcSyncManager
         return 0;
     }
 
-    public static void SendSnapshotToPeer(ulong targetPeerId, StageType stage, uint epoch)
+    public static void SendSnapshotToPeer(ulong targetPeerId, StageType stage, uint epoch, bool allowBroadcast = false)
     {
-        if (targetPeerId == 0 || targetPeerId == NetworkManager.LocalPeerId)
+        if ((!allowBroadcast && targetPeerId == 0) || targetPeerId == NetworkManager.LocalPeerId)
             return;
 
         PruneDeadTrackedNpcs();
@@ -804,7 +812,11 @@ public static class NpcSyncManager
         if (npcMgr == null)
             return;
 
-        // Prune already-dead references and destroy any un-tracked or stale NPCs not in this snapshot
+        // Prune already-dead references and destroy any un-tracked, stale, or lower-epoch NPCs
+        bool forceEpochReset = packet.Epoch != 0 && packet.Epoch > _lastAppliedSnapshotEpoch;
+        if (packet.Epoch > _lastAppliedSnapshotEpoch)
+            _lastAppliedSnapshotEpoch = packet.Epoch;
+
         var keepNetIds = new HashSet<int>();
         for (int i = 0; i < packet.Npcs.Count; i++)
             keepNetIds.Add(packet.Npcs[i].NetId);
@@ -820,7 +832,7 @@ public static class NpcSyncManager
                 if (npc == null || !npc.IsAlive)
                     continue;
 
-                if (!TryGetNetId(npc, out int existingId) || !keepNetIds.Contains(existingId))
+                if (forceEpochReset || !TryGetNetId(npc, out int existingId) || !keepNetIds.Contains(existingId))
                     toRemove.Add(npc);
             }
         }
@@ -1083,6 +1095,8 @@ public static class NpcSyncManager
             if (conbini != null)
                 conbini.conbiniNpc = npc;
         }
+
+        AmbientSyncManager.OnReplicaNpcSpawned(data.NetId, npc);
     }
 
     private static void ApplyRemoteChairSitDown(
@@ -1209,6 +1223,24 @@ public static class NpcSyncManager
         }
     }
 
+    internal static void ForceNpcIdleState(NpcController npc)
+    {
+        if (npc == null || !npc.IsAlive)
+            return;
+
+        var sm = npc.Nca?.StateModel;
+        if (sm != null && sm.CurrentState == NpcStateModel.State.Idle)
+            return;
+
+        if (StageOwnershipManager.IsLocalStageOwner)
+        {
+            npc.ChangeState(NpcStateModel.State.Idle);
+            return;
+        }
+
+        ApplyRemoteStateChange(npc, NpcStateModel.State.Idle);
+    }
+
     private static void ApplyRemoteStateChange(NpcController npc, NpcStateModel.State state)
     {
         if (state != NpcStateModel.State.FoundStranger || !NpcDetectionSyncManager.HasPendingLocalCatch(npc))
@@ -1217,7 +1249,10 @@ public static class NpcSyncManager
         try
         {
             npc.ChangeState(state);
-            if (state != NpcStateModel.State.Interact && (npc.Nca?.StateModel?.CurrentFixedType ?? NpcStateModel.FixedType.None) == NpcStateModel.FixedType.None)
+            var sm = npc.Nca?.StateModel;
+            if (sm != null && sm.CurrentFixedType == NpcStateModel.FixedType.Pinpon && state == NpcStateModel.State.Idle)
+                sm.IsAlreadyFoundStranger = false;
+            if (state != NpcStateModel.State.Interact && (sm?.CurrentFixedType ?? NpcStateModel.FixedType.None) == NpcStateModel.FixedType.None)
                 ResetSitPresentation(npc, clearTargetAvatarLocalPos: true, triggerStandUpAnim: false);
         }
         catch (Exception ex)
@@ -1297,20 +1332,35 @@ public static class NpcSyncManager
             if (tr == null)
                 continue;
 
-            float extrapDt = Mathf.Min(Time.unscaledTime - tracked.LastPacketTime, 0.12f);
-            Vector3 desiredPos = tracked.TargetPosition + tracked.TargetVelocity * extrapDt;
-
-            if ((desiredPos - tr.position).sqrMagnitude > PositionSnapThresholdSqr)
-                tr.position = desiredPos;
+            var nca = tracked.Controller.Nca;
+            var sm = nca?.StateModel;
+            if (sm?.CurrentFixedType == NpcStateModel.FixedType.Pinpon)
+            {
+                var pinpon = AmbientSyncManager.FindPinponDoorForNpc(tracked.Controller);
+                if (pinpon?.npcParent != null)
+                {
+                    if (tr.position != pinpon.npcParent.position)
+                        tr.position = pinpon.npcParent.position;
+                }
+                else if ((tracked.TargetPosition - tr.position).sqrMagnitude > 0.0001f)
+                {
+                    tr.position = tracked.TargetPosition;
+                }
+            }
             else
-                tr.position = Vector3.Lerp(tr.position, desiredPos, posLerp);
+            {
+                float extrapDt = Mathf.Min(Time.unscaledTime - tracked.LastPacketTime, 0.12f);
+                Vector3 desiredPos = tracked.TargetPosition + tracked.TargetVelocity * extrapDt;
+
+                if ((desiredPos - tr.position).sqrMagnitude > PositionSnapThresholdSqr)
+                    tr.position = desiredPos;
+                else
+                    tr.position = Vector3.Lerp(tr.position, desiredPos, posLerp);
+            }
 
             Quaternion currentRot = tr.rotation;
             Quaternion targetRot = Quaternion.Euler(0f, tracked.TargetRotationY, 0f);
             tr.rotation = Quaternion.Slerp(currentRot, targetRot, rotLerp);
-
-            var nca = tracked.Controller.Nca;
-            var sm = nca?.StateModel;
             if (sm == null || sm.CurrentFixedType == NpcStateModel.FixedType.None)
             {
                 var avTransform = nca?.AvatarComponent?.transform;
@@ -1402,6 +1452,15 @@ public static class NpcSyncManager
                 sc.pinponNpcManager?.Spawn();
                 sc.conbiniController?.Spawn();
             }
+
+            // Reconcile any peers in the stage that already received earlier-epoch NPCs before promotion.
+            var stage = StageOwnershipManager.CurrentStage;
+            uint epoch = StageOwnershipManager.CurrentEpoch;
+            if (stage != StageType.None && epoch != 0)
+            {
+                SendSnapshotToPeer(0, stage, epoch, allowBroadcast: true);
+                AmbientSyncManager.SendSnapshotToPeer(0, stage, epoch, allowBroadcast: true);
+            }
             return;
         }
 
@@ -1462,6 +1521,8 @@ public static class NpcSyncManager
                 RemoveNpcFromManagerSafe(npcMgr, npc);
             }
         }
+
+        AmbientSyncManager.OnStageOwnershipPromoted();
     }
 
     private static void DemoteLocalPeerFromStageOwner()

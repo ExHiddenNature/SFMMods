@@ -199,6 +199,34 @@ public static class PuppetStripper
             clonePlayer.BodyCameraObject = null;
         }
 
+        var referencer = clonePlayer.PlayerAvatarObjectReferencer
+            ?? puppetObj.GetComponentInChildren<PlayerAvatarObjectReferencer>(true);
+        if (referencer != null)
+        {
+            if (referencer.Handcuffs != null)
+                referencer.Handcuffs.SetActive(false);
+
+            if (referencer.Costumes != null)
+            {
+                for (int i = 0; i < referencer.Costumes.Length; i++)
+                {
+                    if (referencer.Costumes[i] != null)
+                        referencer.Costumes[i].SetActive(false);
+                }
+            }
+
+            if (referencer.Accessorys != null)
+            {
+                for (int i = 0; i < referencer.Accessorys.Length; i++)
+                {
+                    if (referencer.Accessorys[i] != null)
+                        referencer.Accessorys[i].SetActive(false);
+                }
+            }
+
+            PuppetAvatarController.DeactivateAllCosplayParts(referencer);
+        }
+
         SanitizeAccessoryArmatures(puppetObj);
         RemoveBoneScaleAdjusters(puppetObj);
     }

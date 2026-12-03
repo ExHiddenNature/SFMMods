@@ -315,8 +315,10 @@ public static class TimeControlPatches
             return true;
 
         // Perform the non-spawning stage reset of RepopNpc so previous-stage NPCs and
-        // PlayerState references never leak across transitions when local spawning is suppressed.
-        NpcSyncManager.ResetNpcManagerForStageTransition(__instance);
+        // PlayerState references never leak across transitions when local spawning is suppressed,
+        // without wiping active replicas already populated from an early PacketNpcSnapshot.
+        if (!NpcSyncManager.HasActiveReplicasForCurrentStage())
+            NpcSyncManager.ResetNpcManagerForStageTransition(__instance);
 
         var igm = InGameManager.Instance;
         var stageType = igm?.CurrentStageController != null

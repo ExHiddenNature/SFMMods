@@ -1,5 +1,7 @@
 using System.IO;
 using ExposureUnnoticed2.Master.Action;
+using ExposureUnnoticed2.Master.Stage;
+using ExposureUnnoticed2.Object3D.Player.Scripts.Other;
 using SFM.Multiplayer.Attributes;
 using UnityEngine;
 
@@ -21,6 +23,8 @@ public enum AnimatorTriggerType : byte
 public class PacketPlayerAnimationContinuous : BasePacket, IPlayerPacket
 {
     public ulong PeerId { get; set; }
+    public StageType Stage;
+    public ushort StageSequence;
 
     // Transform
     public Vector3 Position;
@@ -56,6 +60,12 @@ public class PacketPlayerAnimationContinuous : BasePacket, IPlayerPacket
     public bool HadBasket;
     public int FaceId;
 
+    // Consumable Bodypaint / Bodypaint Infinite fade state
+    public float BodyPaintRemainTime;
+    public BodyPaintController.State BodyPaintState;
+    public float BodyPaintAlpha;
+    public bool IsBodyPaintReusable;
+
     // Optional layer weights and blend shapes
     public float[]? LayerWeights;
     public float[]? CoatBlendShapes;
@@ -63,6 +73,8 @@ public class PacketPlayerAnimationContinuous : BasePacket, IPlayerPacket
     public override void Serialize(BinaryWriter writer)
     {
         writer.Write(PeerId);
+        writer.Write((byte)Stage);
+        writer.Write(StageSequence);
 
         writer.Write(Position.x);
         writer.Write(Position.y);
@@ -96,6 +108,11 @@ public class PacketPlayerAnimationContinuous : BasePacket, IPlayerPacket
         writer.Write(HadBasket);
         writer.Write(FaceId);
 
+        writer.Write(BodyPaintRemainTime);
+        writer.Write((byte)BodyPaintState);
+        writer.Write(BodyPaintAlpha);
+        writer.Write(IsBodyPaintReusable);
+
         if (LayerWeights != null && LayerWeights.Length > 0)
         {
             writer.Write((byte)LayerWeights.Length);
@@ -124,6 +141,8 @@ public class PacketPlayerAnimationContinuous : BasePacket, IPlayerPacket
         var packet = new PacketPlayerAnimationContinuous
         {
             PeerId = reader.ReadUInt64(),
+            Stage = (StageType)reader.ReadByte(),
+            StageSequence = reader.ReadUInt16(),
 
             Position = new Vector3(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle()),
             RotationY = reader.ReadSingle(),
@@ -154,6 +173,11 @@ public class PacketPlayerAnimationContinuous : BasePacket, IPlayerPacket
             IsGamanBaibu = reader.ReadBoolean(),
             HadBasket = reader.ReadBoolean(),
             FaceId = reader.ReadInt32(),
+
+            BodyPaintRemainTime = reader.ReadSingle(),
+            BodyPaintState = (BodyPaintController.State)reader.ReadByte(),
+            BodyPaintAlpha = reader.ReadSingle(),
+            IsBodyPaintReusable = reader.ReadBoolean(),
         };
 
         byte layerCount = reader.ReadByte();

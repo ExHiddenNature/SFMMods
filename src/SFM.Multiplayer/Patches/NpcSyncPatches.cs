@@ -247,8 +247,20 @@ public static class NpcSyncPatches
     [HarmonyPostfix]
     public static void NpcController_ChangeState_Postfix(NpcController __instance, NpcStateModel.State nextState)
     {
+        if (__instance == null)
+            return;
+
         try
         {
+            if (NetworkManager.IsConnected
+                && StageOwnershipManager.IsLocalStageOwner
+                && nextState == NpcStateModel.State.Idle)
+            {
+                var sm = __instance.Nca?.StateModel;
+                if (sm != null && sm.CurrentFixedType == NpcStateModel.FixedType.Pinpon)
+                    sm.IsAlreadyFoundStranger = false;
+            }
+
             NpcSyncManager.OnNpcStateChanged(__instance, nextState);
         }
         catch (Exception ex)
@@ -285,6 +297,15 @@ public static class NpcSyncPatches
             return false;
 
         if (NetworkManager.IsConnected && !StageOwnershipManager.IsLocalStageOwner)
+        {
+            NpcSyncManager.DisableNavAgentSafely(navAgent);
+            return false;
+        }
+
+        var sm = nca?.StateModel;
+        if (sm != null
+            && sm.CurrentFixedType != NpcStateModel.FixedType.None
+            && sm.CurrentFixedType != NpcStateModel.FixedType.Conbini)
         {
             NpcSyncManager.DisableNavAgentSafely(navAgent);
             return false;
@@ -595,6 +616,14 @@ public static class NpcSyncPatches
     public static bool NpcStaggerState_OnUpdate_Prefix()
     {
         return ShouldRunLocalNpcAi();
+    }
+
+    [HarmonyPatch(typeof(NpcFoundStrangerState), nameof(NpcFoundStrangerState.OnEnter))]
+    [HarmonyPrefix]
+    public static void NpcFoundStrangerState_OnEnter_Prefix(NpcFoundStrangerState __instance)
+    {
+        if (__instance != null)
+            __instance.stateTime = 0f;
     }
 
     [HarmonyPatch(typeof(NpcFoundStrangerState), nameof(NpcFoundStrangerState.OnUpdate))]

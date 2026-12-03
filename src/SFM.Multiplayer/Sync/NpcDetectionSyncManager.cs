@@ -58,6 +58,7 @@ public static class NpcDetectionSyncManager
     private static readonly Dictionary<int, BroadcastLookAtState> _lastBroadcastLookAt = new();
     private static readonly Dictionary<int, (ulong PeerId, float Until)> _foundStrangerTarget = new();
     private static readonly Dictionary<int, float> _turnAroundCooldowns = new();
+    private static readonly HashSet<int> _ownerRemoteLookAtActive = new();
 
     // Non-owner tracking + fallback LookAt target GameObjects
     private static readonly Dictionary<int, LocalSentLookAtState> _localSentLookAt = new();
@@ -145,6 +146,7 @@ public static class NpcDetectionSyncManager
         _lastBroadcastLookAt.Clear();
         _foundStrangerTarget.Clear();
         _turnAroundCooldowns.Clear();
+        _ownerRemoteLookAtActive.Clear();
         _localSentLookAt.Clear();
         _pendingLocalCatches.Clear();
 
@@ -165,6 +167,7 @@ public static class NpcDetectionSyncManager
         _lastBroadcastLookAt.Remove(netId);
         _foundStrangerTarget.Remove(netId);
         _turnAroundCooldowns.Remove(netId);
+        _ownerRemoteLookAtActive.Remove(netId);
         _localSentLookAt.Remove(netId);
 
         if (_fallbackLookAtTargets.TryGetValue(netId, out var tr))
@@ -172,6 +175,50 @@ public static class NpcDetectionSyncManager
             if (tr != null)
                 UnityEngine.Object.Destroy(tr.gameObject);
             _fallbackLookAtTargets.Remove(netId);
+        }
+    }
+
+    public static void OnPeerLeftCurrentStage(ulong peerId)
+    {
+        if (peerId == 0 || peerId == NetworkManager.LocalPeerId)
+            return;
+
+        if (_remoteLookAtRequests.Count > 0)
+        {
+            List<int>? emptyNpcs = null;
+            foreach (var kv in _remoteLookAtRequests)
+            {
+                if (kv.Value.Remove(peerId) && kv.Value.Count == 0)
+                {
+                    emptyNpcs ??= new List<int>();
+                    emptyNpcs.Add(kv.Key);
+                }
+            }
+
+            if (emptyNpcs != null)
+            {
+                for (int i = 0; i < emptyNpcs.Count; i++)
+                    _remoteLookAtRequests.Remove(emptyNpcs[i]);
+            }
+        }
+
+        if (_foundStrangerTarget.Count > 0)
+        {
+            List<int>? staleFound = null;
+            foreach (var kv in _foundStrangerTarget)
+            {
+                if (kv.Value.PeerId == peerId)
+                {
+                    staleFound ??= new List<int>();
+                    staleFound.Add(kv.Key);
+                }
+            }
+
+            if (staleFound != null)
+            {
+                for (int i = 0; i < staleFound.Count; i++)
+                    _foundStrangerTarget.Remove(staleFound[i]);
+            }
         }
     }
 
@@ -283,7 +330,11 @@ public static class NpcDetectionSyncManager
         int netId = 0;
         var foundNpc = PlayerController.Instance?.Pca?.PlayerBaretaState?.FoundNpc;
         if (foundNpc != null)
+        {
             NpcSyncManager.TryGetNetId(foundNpc, out netId);
+            if (foundNpc.Nca?.StateModel?.CurrentFixedType == NpcStateModel.FixedType.Pinpon)
+                AmbientSyncManager.NotifyPinponNpcCaught(foundNpc, clearCooldown: true, keepDoorOpen: false);
+        }
 
         var stage = StageOwnershipManager.CurrentStage;
         Plugin.Log.LogInfo($"[NpcDetection] Local player caught in stage {stage} by NPC {netId}; relinquishing stage ownership");
@@ -402,6 +453,8 @@ public static class NpcDetectionSyncManager
                         IsSuppressingLocalCatch = false;
                     }
                 }
+                if (sm != null && sm.CurrentFixedType == NpcStateModel.FixedType.Pinpon)
+                    AmbientSyncManager.NotifyPinponNpcCaught(npc, clearCooldown: true, keepDoorOpen: true);
                 break;
             }
         }
@@ -447,6 +500,18 @@ public static class NpcDetectionSyncManager
     {
         if (!packet.IsCleared && NetworkManager.IsHost && packet.PeerId != 0)
             StageOwnershipManager.HostRelinquishStageOwnership(packet.PeerId, packet.Stage);
+
+        if (packet.IsCleared && packet.PeerId != 0)
+            OnPeerLeftCurrentStage(packet.PeerId);
+
+        if (packet.NetId != 0
+            && StageOwnershipManager.CurrentStage == packet.Stage
+            && NpcSyncManager.TryGetNpc(packet.NetId, out var caughtNpc)
+            && caughtNpc != null
+            && caughtNpc.Nca?.StateModel?.CurrentFixedType == NpcStateModel.FixedType.Pinpon)
+        {
+            AmbientSyncManager.NotifyPinponNpcCaught(caughtNpc, clearCooldown: true, keepDoorOpen: false);
+        }
 
         Plugin.Log.LogInfo($"[NpcDetection] Peer {packet.PeerId} caught notify (stage={packet.Stage}, cleared={packet.IsCleared})");
     }
@@ -535,11 +600,12 @@ public static class NpcDetectionSyncManager
                 {
                     fallbackPos = tr.position;
                     lookAt.EnableLookAt(LookAtController.LookAtLayer.NpcLookPlayer, tr, isForceTarget: true);
+                    _ownerRemoteLookAtActive.Add(netId);
                 }
             }
-            else if (!isActive && lookAt.IsEnable(LookAtController.LookAtLayer.NpcLookPlayer))
+            else if (_ownerRemoteLookAtActive.Remove(netId) || (!isActive && lookAt.IsEnable(LookAtController.LookAtLayer.NpcLookPlayer)))
             {
-                // Ensure remote stale override clears cleanly if nobody is triggering it
+                // Ensure previous remote override clears cleanly when arbitration switches to local player or ends
                 lookAt.DisableLookAt(LookAtController.LookAtLayer.NpcLookPlayer);
             }
         }

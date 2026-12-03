@@ -34,6 +34,7 @@ public static class AmbientSyncManager
 
     private const byte PinponActionSpawn = 0;
     private const byte PinponActionState = 1;
+    private const byte PinponActionRing = 2;
 
     private const byte WasherActionStart = 0;
     private const byte WasherActionTake = 1;
@@ -54,6 +55,7 @@ public static class AmbientSyncManager
     private static readonly Dictionary<int, ulong> _remoteWasherOwners = new();
     private static readonly Dictionary<IntPtr, float> _pendingSnapshotWashTimes = new();
     private static readonly Dictionary<int, HashSet<ulong>> _remoteAutoDoorOccupants = new();
+    private static readonly Dictionary<int, int> _pendingPinponNpcLinks = new();
     private static int _nextCarNetId = 1;
 
     public static bool IsApplyingFacilitySync { get; private set; }
@@ -98,6 +100,7 @@ public static class AmbientSyncManager
         _remoteWasherOwners.Clear();
         _pendingSnapshotWashTimes.Clear();
         _remoteAutoDoorOccupants.Clear();
+        _pendingPinponNpcLinks.Clear();
         _nextCarNetId = 1;
         IsApplyingFacilitySync = false;
         IsApplyingAmbientSync = false;
@@ -361,7 +364,27 @@ public static class AmbientSyncManager
         if (door.npc != null)
             NpcSyncManager.TryGetNetId(door.npc, out npcId);
 
-        SendFacilityPacket(FacilityKind.PinponDoor, idx, PinponActionState, (int)state, npcId, door.isNoOne);
+        SendFacilityPacket(
+            FacilityKind.PinponDoor,
+            idx,
+            PinponActionState,
+            (int)state,
+            door.animSpeed,
+            door.isNoOne,
+            intArg2: npcId,
+            boolArg2: door.isActive);
+    }
+
+    public static void BroadcastPinponDoorRing(PinponDoorController door)
+    {
+        if (!ShouldBroadcastFacility())
+            return;
+
+        int idx = StagePlopRegistry.GetIndex(door);
+        if (idx < 0)
+            return;
+
+        SendFacilityPacket(FacilityKind.PinponDoor, idx, PinponActionRing, 0, 0f, false);
     }
 
     public static void BroadcastToiletFlush(ToiletController toilet)
@@ -464,9 +487,9 @@ public static class AmbientSyncManager
     // Snapshot & Packet Listeners
     // -------------------------------------------------------------------------
 
-    public static void SendSnapshotToPeer(ulong targetPeerId, StageType stage, uint epoch)
+    public static void SendSnapshotToPeer(ulong targetPeerId, StageType stage, uint epoch, bool allowBroadcast = false)
     {
-        if (targetPeerId == 0 || targetPeerId == NetworkManager.LocalPeerId)
+        if ((!allowBroadcast && targetPeerId == 0) || targetPeerId == NetworkManager.LocalPeerId)
             return;
 
         var snapshot = new PacketAmbientSnapshot
@@ -549,7 +572,9 @@ public static class AmbientSyncManager
                 PlopIndex = i,
                 StateByte = (byte)p.currentState,
                 BoolArg1 = p.isNoOne,
+                BoolArg2 = p.isActive,
                 IntArg = npcId,
+                FloatArg = p.animSpeed,
             });
         }
 
@@ -560,37 +585,60 @@ public static class AmbientSyncManager
             var d = autoDoors[i];
             if (d == null) continue;
 
-            ulong ownerPeerId = 0;
-            if (localPlayerGo != null && d.inAreaObjectSet != null && d.inAreaObjectSet.Contains(localPlayerGo))
+            float remainTime = d.closeStartRemainTime;
+            float currentOpen = d.openValue != null ? d.openValue.Current : 0f;
+            bool isOpen = currentOpen > 0.5f;
+            bool emittedOccupant = false;
+
+            if (localPlayerGo != null
+                && d.inAreaObjectSet != null
+                && d.inAreaObjectSet.Contains(localPlayerGo)
+                && NetworkManager.LocalPeerId != 0)
             {
-                ownerPeerId = NetworkManager.LocalPeerId;
+                snapshot.Facilities.Add(new FacilityStateData
+                {
+                    Kind = FacilityKind.AutoDoor,
+                    PlopIndex = i,
+                    BoolArg1 = true,
+                    BoolArg2 = isOpen,
+                    FloatArg = remainTime,
+                    OwnerPeerId = NetworkManager.LocalPeerId,
+                });
+                emittedOccupant = true;
             }
-            else if (_remoteAutoDoorOccupants.TryGetValue(i, out var occupants))
+
+            if (_remoteAutoDoorOccupants.TryGetValue(i, out var occupants) && occupants.Count > 0)
             {
                 foreach (ulong occ in occupants)
                 {
-                    if (occ != 0)
+                    if (occ == 0 || occ == NetworkManager.LocalPeerId)
+                        continue;
+
+                    snapshot.Facilities.Add(new FacilityStateData
                     {
-                        ownerPeerId = occ;
-                        break;
-                    }
+                        Kind = FacilityKind.AutoDoor,
+                        PlopIndex = i,
+                        BoolArg1 = true,
+                        BoolArg2 = isOpen,
+                        FloatArg = remainTime,
+                        OwnerPeerId = occ,
+                    });
+                    emittedOccupant = true;
                 }
             }
 
-            float remainTime = d.closeStartRemainTime;
-            float currentOpen = d.openValue != null ? d.openValue.Current : 0f;
-            if (ownerPeerId == 0 && remainTime <= 0f && currentOpen <= 0.01f)
-                continue;
-
-            snapshot.Facilities.Add(new FacilityStateData
+            if (!emittedOccupant && (remainTime > 0f || currentOpen > 0.01f))
             {
-                Kind = FacilityKind.AutoDoor,
-                PlopIndex = i,
-                BoolArg1 = ownerPeerId != 0,
-                BoolArg2 = currentOpen > 0.5f,
-                FloatArg = remainTime,
-                OwnerPeerId = ownerPeerId,
-            });
+                snapshot.Facilities.Add(new FacilityStateData
+                {
+                    Kind = FacilityKind.AutoDoor,
+                    PlopIndex = i,
+                    BoolArg1 = false,
+                    BoolArg2 = isOpen,
+                    FloatArg = remainTime,
+                    OwnerPeerId = 0,
+                });
+            }
         }
 
         var washers = StagePlopRegistry.Washers;
@@ -684,9 +732,14 @@ public static class AmbientSyncManager
                     var pinpon = StagePlopRegistry.GetPinponDoor(f.PlopIndex);
                     if (pinpon != null)
                     {
-                        pinpon.isNoOne = f.BoolArg1;
-                        if (f.IntArg != 0 && NpcSyncManager.TryGetNpc(f.IntArg, out var npc) && npc != null)
-                            pinpon.npc = npc;
+                        ApplyPinponDoorState(
+                            f.PlopIndex,
+                            pinpon,
+                            (PinponDoorController.State)f.StateByte,
+                            f.IntArg,
+                            f.FloatArg,
+                            f.BoolArg1,
+                            f.BoolArg2);
                     }
                 }
                 else if (f.Kind == FacilityKind.WasherMachine)
@@ -818,6 +871,7 @@ public static class AmbientSyncManager
             return;
 
         IsApplyingFacilitySync = true;
+        ulong actorPeerId = packet.SenderPeerId != 0 ? packet.SenderPeerId : senderPeerId;
         try
         {
             switch (packet.Kind)
@@ -842,13 +896,25 @@ public static class AmbientSyncManager
                 {
                     var pinpon = StagePlopRegistry.GetPinponDoor(packet.PlopIndex);
                     if (pinpon == null) return;
-                    int npcNetId = Mathf.RoundToInt(packet.FloatArg);
-                    if (npcNetId != 0 && NpcSyncManager.TryGetNpc(npcNetId, out var npc) && npc != null)
-                        pinpon.npc = npc;
-                    pinpon.isNoOne = packet.BoolArg;
-                    pinpon.currentState = (PinponDoorController.State)packet.IntArg;
-                    if (pinpon.animator != null)
-                        pinpon.animator.SetBool(PinponDoorController.IsOpen, pinpon.currentState == PinponDoorController.State.OpenDoor);
+
+                    if (packet.Action == PinponActionRing)
+                    {
+                        if (StageOwnershipManager.IsLocalStageOwner && pinpon.currentState == PinponDoorController.State.NoActive)
+                        {
+                            pinpon.ignoreByBaretaRemainTime = 0f;
+                            pinpon.isJustInteract = true;
+                        }
+                        break;
+                    }
+
+                    ApplyPinponDoorState(
+                        packet.PlopIndex,
+                        pinpon,
+                        (PinponDoorController.State)packet.IntArg,
+                        packet.IntArg2,
+                        packet.FloatArg,
+                        packet.BoolArg,
+                        packet.BoolArg2);
                     break;
                 }
 
@@ -864,9 +930,9 @@ public static class AmbientSyncManager
                     var washer = StagePlopRegistry.GetWasher(packet.PlopIndex);
                     if (washer == null) return;
                     if (packet.Action == WasherActionStart)
-                        ApplyRemoteWasherStart(packet.PlopIndex, washer, packet.IntArg, packet.BoolArg, senderPeerId);
+                        ApplyRemoteWasherStart(packet.PlopIndex, washer, packet.IntArg, packet.BoolArg, actorPeerId);
                     else if (packet.Action == WasherActionTake)
-                        ApplyRemoteWasherTake(packet.PlopIndex, washer, packet.BoolArg);
+                        ApplyRemoteWasherTake(packet.PlopIndex, washer, packet.BoolArg, actorPeerId);
                     else if (packet.Action == WasherActionNpcReserve)
                         ApplyWasherNpcReserve(packet.PlopIndex, washer, packet.BoolArg);
                     break;
@@ -900,7 +966,7 @@ public static class AmbientSyncManager
                 {
                     var autoDoor = StagePlopRegistry.GetAutoDoor(packet.PlopIndex);
                     if (autoDoor == null) return;
-                    ApplyRemoteAutoDoorPresence(packet.PlopIndex, autoDoor, senderPeerId, packet.Action == AutoDoorActionEnter);
+                    ApplyRemoteAutoDoorPresence(packet.PlopIndex, autoDoor, actorPeerId, packet.Action == AutoDoorActionEnter);
                     break;
                 }
             }
@@ -1219,6 +1285,396 @@ public static class AmbientSyncManager
             door.openValue.Current = 1.0f;
     }
 
+    public static PinponDoorController? FindPinponDoorForNpc(NpcController? npc)
+    {
+        if (npc == null)
+            return null;
+
+        var pinpons = StagePlopRegistry.PinponDoors;
+        for (int i = 0; i < pinpons.Count; i++)
+        {
+            var p = pinpons[i];
+            if (p != null && p.npc != null && p.npc.Pointer == npc.Pointer)
+                return p;
+        }
+
+        return null;
+    }
+
+    public static void NotifyPinponNpcCaught(NpcController? npc, bool clearCooldown, bool keepDoorOpen)
+    {
+        var door = FindPinponDoorForNpc(npc);
+        if (door == null)
+            return;
+
+        if (keepDoorOpen && door.currentState == PinponDoorController.State.OpenDoor)
+            door.isMaxStrangeness = true;
+
+        if (clearCooldown)
+            door.ignoreByBaretaRemainTime = 0f;
+    }
+
+    public static void OnStageOwnershipPromoted()
+    {
+        var pinpons = StagePlopRegistry.PinponDoors;
+        for (int i = 0; i < pinpons.Count; i++)
+        {
+            var p = pinpons[i];
+            if (p == null)
+                continue;
+
+            if (p.npc != null && !p.npc.IsAlive)
+                p.npc = null;
+
+            if (p.npc != null)
+            {
+                bool snapTransform = p.currentState == PinponDoorController.State.NoActive
+                    || p.currentState == PinponDoorController.State.Wait;
+                EnsurePinponNpcPlaced(p, p.npc, snapTransform);
+            }
+
+            float resolvedSpeed = p.animSpeed > 0.01f ? p.animSpeed : 1.0f;
+            switch (p.currentState)
+            {
+                case PinponDoorController.State.OpenDoor:
+                    p.animSpeed = resolvedSpeed;
+                    if (p.startOpenRemainTime <= 0f)
+                        p.startOpenRemainTime = 4.0f / resolvedSpeed;
+                    if (p.npc?.Nca?.StateModel?.CurrentState == NpcStateModel.State.FoundStranger)
+                        p.isMaxStrangeness = true;
+                    p.ignoreByBaretaRemainTime = 0f;
+                    break;
+
+                case PinponDoorController.State.CloseDoor:
+                    p.animSpeed = resolvedSpeed;
+                    if (p.startCloseRemainTime <= 0f)
+                        p.startCloseRemainTime = 1.2f / resolvedSpeed;
+                    break;
+
+                case PinponDoorController.State.Wait:
+                    if (p.waitRemainTime <= 0f)
+                        p.waitRemainTime = 0.5f;
+                    break;
+
+                case PinponDoorController.State.NoActive:
+                    p.ignoreByBaretaRemainTime = 0f;
+                    p.isMaxStrangeness = false;
+                    if (p.npc != null)
+                        ResetPinponNpcState(p.npc, isHide: true, isSkipStrangeness: true, resetPinponTriggers: true, resetStrangeness: true, rebindAnimator: true);
+                    break;
+            }
+        }
+    }
+
+    public static void OnPinponDoorBeforeOpen(PinponDoorController pinpon)
+    {
+        if (pinpon == null)
+            return;
+
+        pinpon.isMaxStrangeness = false;
+
+        if (pinpon.npc == null || !pinpon.npc.IsAlive)
+            return;
+
+        EnsurePinponNpcPlaced(pinpon, pinpon.npc, snapRotation: true);
+        SetPinponNpcVisualActive(pinpon.npc, active: true);
+        ResetPinponNpcState(pinpon.npc, isHide: false, isSkipStrangeness: false, resetPinponTriggers: true, resetStrangeness: true, rebindAnimator: true);
+    }
+
+    public static void OnPinponDoorOpened(PinponDoorController pinpon)
+    {
+        if (pinpon == null || pinpon.npc == null || !pinpon.npc.IsAlive)
+            return;
+
+        EnsurePinponNpcPlaced(pinpon, pinpon.npc, snapRotation: true);
+        SetPinponNpcVisualActive(pinpon.npc, active: true);
+        var sm = pinpon.npc.Nca?.StateModel;
+        if (sm != null)
+        {
+            sm.IsHidePinponNpc = false;
+            sm.IsSkipRiseStrangenessPinponNpc = false;
+        }
+    }
+
+    public static void OnPinponDoorClosedToNoActive(PinponDoorController pinpon)
+    {
+        if (pinpon == null)
+            return;
+
+        pinpon.isMaxStrangeness = false;
+
+        if (pinpon.npc == null || !pinpon.npc.IsAlive)
+            return;
+
+        EnsurePinponNpcPlaced(pinpon, pinpon.npc, snapRotation: true);
+        ResetPinponNpcState(pinpon.npc, isHide: true, isSkipStrangeness: true, resetPinponTriggers: true, resetStrangeness: true, rebindAnimator: true);
+        SetPinponNpcVisualActive(pinpon.npc, active: false);
+    }
+
+    public static void OnReplicaNpcSpawned(int netId, NpcController npc)
+    {
+        if (netId == 0 || npc == null || !_pendingPinponNpcLinks.Remove(netId, out int plopIndex))
+            return;
+
+        var pinpon = StagePlopRegistry.GetPinponDoor(plopIndex);
+        if (pinpon == null)
+            return;
+
+        pinpon.npc = npc;
+        EnsurePinponNpcPlaced(pinpon, npc, snapRotation: true);
+        ApplyPinponDoorNpcPresentation(pinpon, pinpon.currentState, npc, forceTriggerOpen: pinpon.currentState == PinponDoorController.State.OpenDoor);
+    }
+
+    private static void ApplyPinponDoorState(
+        int plopIndex,
+        PinponDoorController pinpon,
+        PinponDoorController.State nextState,
+        int npcNetId,
+        float animSpeed,
+        bool isNoOne,
+        bool isActive)
+    {
+        var prevState = pinpon.currentState;
+        float resolvedSpeed = animSpeed > 0.01f ? animSpeed : (pinpon.animSpeed > 0.01f ? pinpon.animSpeed : 1.0f);
+
+        pinpon.isNoOne = isNoOne;
+        pinpon.animSpeed = resolvedSpeed;
+        pinpon.isActive = isActive || nextState != PinponDoorController.State.NoActive;
+        pinpon.currentState = nextState;
+
+        if (npcNetId != 0)
+        {
+            if (NpcSyncManager.TryGetNpc(npcNetId, out var resolvedNpc) && resolvedNpc != null && resolvedNpc.IsAlive)
+            {
+                pinpon.npc = resolvedNpc;
+                _pendingPinponNpcLinks.Remove(npcNetId);
+            }
+            else
+            {
+                RemovePendingLinksForDoor(plopIndex);
+                _pendingPinponNpcLinks[npcNetId] = plopIndex;
+            }
+        }
+
+        if (pinpon.npc != null && !pinpon.npc.IsAlive)
+            pinpon.npc = null;
+
+        if (pinpon.animator != null)
+        {
+            pinpon.animator.speed = resolvedSpeed;
+            pinpon.animator.SetBool(PinponDoorController.IsOpen, nextState == PinponDoorController.State.OpenDoor);
+        }
+
+        if (nextState == PinponDoorController.State.NoActive)
+        {
+            pinpon.isDuringPinponMission = false;
+            pinpon.isMaxStrangeness = false;
+            pinpon.ignoreByBaretaRemainTime = 0f;
+        }
+
+        if (pinpon.npc != null)
+        {
+            ApplyPinponDoorNpcPresentation(pinpon, nextState, pinpon.npc, forceTriggerOpen: nextState == PinponDoorController.State.OpenDoor && prevState != PinponDoorController.State.OpenDoor, triggerClose: nextState == PinponDoorController.State.CloseDoor && prevState != PinponDoorController.State.CloseDoor);
+        }
+        else if (nextState == PinponDoorController.State.OpenDoor)
+        {
+            Plugin.Log.LogWarning($"[AmbientSyncManager] PinponDoor[{plopIndex}] entered OpenDoor without resolved NPC (npcNetId={npcNetId})");
+        }
+    }
+
+    private static void ApplyPinponDoorNpcPresentation(
+        PinponDoorController pinpon,
+        PinponDoorController.State state,
+        NpcController npc,
+        bool forceTriggerOpen = false,
+        bool triggerClose = false)
+    {
+        if (npc == null || !npc.IsAlive)
+            return;
+
+        float resolvedSpeed = pinpon.animSpeed > 0.01f ? pinpon.animSpeed : 1.0f;
+
+        if (state == PinponDoorController.State.OpenDoor)
+        {
+            if (forceTriggerOpen)
+            {
+                EnsurePinponNpcPlaced(pinpon, npc, snapRotation: true);
+                SetPinponNpcVisualActive(npc, active: true);
+                ResetPinponNpcState(npc, isHide: false, isSkipStrangeness: false, resetPinponTriggers: true, resetStrangeness: true, rebindAnimator: true);
+                npc.FirePinponAction(true, resolvedSpeed, pinpon.isMirror);
+            }
+            else
+            {
+                EnsurePinponNpcPlaced(pinpon, npc, snapRotation: false);
+                var sm = npc.Nca?.StateModel;
+                if (sm != null)
+                {
+                    sm.IsHidePinponNpc = false;
+                    sm.IsSkipRiseStrangenessPinponNpc = false;
+                }
+                SetPinponNpcVisualActive(npc, active: true);
+            }
+            return;
+        }
+
+        if (state == PinponDoorController.State.CloseDoor)
+        {
+            EnsurePinponNpcPlaced(pinpon, npc, snapRotation: false);
+            var sm = npc.Nca?.StateModel;
+            if (sm != null)
+                sm.IsHidePinponNpc = false;
+            if (triggerClose)
+            {
+                ResetPinponNpcState(npc, isHide: false, isSkipStrangeness: true, resetPinponTriggers: true, resetStrangeness: false);
+                SetPinponNpcVisualActive(npc, active: true);
+                npc.FirePinponAction(false, resolvedSpeed, pinpon.isMirror);
+            }
+            return;
+        }
+
+        EnsurePinponNpcPlaced(pinpon, npc, snapRotation: true);
+        ResetPinponNpcState(npc, isHide: true, isSkipStrangeness: true, resetPinponTriggers: true, resetStrangeness: true, rebindAnimator: true);
+        SetPinponNpcVisualActive(npc, active: false);
+    }
+
+    internal static void KeepPinponNpcPlaced(PinponDoorController pinpon, NpcController npc, bool snapRotation)
+    {
+        EnsurePinponNpcPlaced(pinpon, npc, snapRotation);
+    }
+
+    private static void EnsurePinponNpcPlaced(PinponDoorController pinpon, NpcController npc, bool snapRotation)
+    {
+        var tr = npc.Transform;
+        if (tr == null)
+            return;
+
+        // Ensure fixed Pinpon NPCs never retain an enabled NavMeshAgent that snaps them outside.
+        NpcSyncManager.DisableNavAgentSafely(npc.Nca?.NavAgent);
+
+        // Keep FixedType.Pinpon NPCs under NpcManager.Instance.transform (never under pinpon.npcParent)
+        // so local OutRangeCuller/ObjectCuller deactivation of distant buildings does not trigger
+        // NpcManager.OnUpdate's !activeInHierarchy NPC destruction.
+        var npcMgr = NpcManager.Instance;
+        if (npcMgr != null && tr.parent != npcMgr.transform)
+            tr.SetParent(npcMgr.transform, worldPositionStays: false);
+
+        // Clear any non-unit / negative localScale introduced by SetParent(pinpon.npcParent) with worldPositionStays=true.
+        if (tr.localScale != Vector3.one)
+            tr.localScale = Vector3.one;
+
+        if (pinpon.npcParent == null)
+            return;
+
+        if (snapRotation)
+        {
+            var uprightRot = Quaternion.Euler(0f, pinpon.npcParent.eulerAngles.y, 0f);
+            tr.SetPositionAndRotation(pinpon.npcParent.position, uprightRot);
+        }
+        else
+        {
+            tr.position = pinpon.npcParent.position;
+        }
+    }
+
+    private static void SetPinponNpcVisualActive(NpcController npc, bool active)
+    {
+        var nca = npc.Nca;
+        var meshParent = nca?.AvatarComponent?.MeshParent;
+        if (meshParent != null && meshParent.activeSelf != active)
+            meshParent.SetActive(active);
+
+        if (active)
+        {
+            var animator = nca?.NpcAnimationManager?.animator;
+            if (animator != null && !animator.enabled)
+                animator.enabled = true;
+        }
+    }
+
+    private static void RemovePendingLinksForDoor(int plopIndex)
+    {
+        if (_pendingPinponNpcLinks.Count == 0)
+            return;
+
+        List<int>? staleKeys = null;
+        foreach (var kv in _pendingPinponNpcLinks)
+        {
+            if (kv.Value == plopIndex)
+            {
+                staleKeys ??= new List<int>();
+                staleKeys.Add(kv.Key);
+            }
+        }
+
+        if (staleKeys != null)
+        {
+            for (int i = 0; i < staleKeys.Count; i++)
+                _pendingPinponNpcLinks.Remove(staleKeys[i]);
+        }
+    }
+
+    private static void ResetPinponNpcState(
+        NpcController npc,
+        bool isHide,
+        bool isSkipStrangeness,
+        bool resetPinponTriggers,
+        bool resetStrangeness,
+        bool rebindAnimator = false)
+    {
+        var nca = npc.Nca;
+        NpcSyncManager.DisableNavAgentSafely(nca?.NavAgent);
+
+        var sm = nca?.StateModel;
+        if (sm != null)
+        {
+            if (sm.CurrentState != NpcStateModel.State.Idle)
+                NpcSyncManager.ForceNpcIdleState(npc);
+
+            sm.IsAlreadyFoundStranger = false;
+            sm.IsHidePinponNpc = isHide;
+            sm.IsSkipRiseStrangenessPinponNpc = isSkipStrangeness;
+        }
+
+        if (resetStrangeness && nca?.StrangenessManager?.Strangeness != null)
+            nca.StrangenessManager.Strangeness.val = 0f;
+
+        var lookAt = nca?.LookAtController;
+        if (lookAt != null)
+        {
+            lookAt.DisableLookAt(LookAtController.LookAtLayer.FoundStranger);
+            lookAt.DisableLookAt(LookAtController.LookAtLayer.NpcLookPlayer);
+        }
+
+        var anim = nca?.NpcAnimationManager;
+        if (anim != null)
+        {
+            anim.SetFoundStranger(false);
+            if (anim.animator != null)
+            {
+                anim.animator.SetBool(NpcAnimationManager.IsFoundStranger, false);
+                anim.animator.ResetTrigger(NpcAnimationManager.PinponClose);
+                if (resetPinponTriggers)
+                    anim.animator.ResetTrigger(NpcAnimationManager.Pinpon);
+
+                if (rebindAnimator)
+                {
+                    bool wasEnabled = anim.animator.enabled;
+                    anim.animator.enabled = true;
+                    anim.animator.Rebind();
+                    bool isFemale = sm != null
+                        && (sm.AvatarType == NpcAvatarComponent.AvatarType.NewFemale
+                            || sm.AvatarType == NpcAvatarComponent.AvatarType.PreviousFemale);
+                    anim.animator.SetBool(NpcAnimationManager.IsFemale, isFemale);
+                    anim.animator.speed = 1f;
+                    if (anim.animator.gameObject.activeInHierarchy)
+                        anim.animator.Update(0f);
+                    if (!wasEnabled && isHide)
+                        anim.animator.enabled = false;
+                }
+            }
+        }
+    }
+
     private static void ApplyWasherSnapshot(int plopIndex, WasherMachineController washer, FacilityStateData f, ulong snapshotSenderPeerId)
     {
         var state = (WasherMachineController.State)f.StateByte;
@@ -1286,8 +1742,17 @@ public static class AmbientSyncManager
         washer.useTime = useTime;
     }
 
-    private static void ApplyRemoteWasherTake(int plopIndex, WasherMachineController washer, bool isByNpc)
+    private static void ApplyRemoteWasherTake(int plopIndex, WasherMachineController washer, bool isByNpc, ulong actorPeerId = 0)
     {
+        if (!isByNpc
+            && actorPeerId != 0
+            && _remoteWasherOwners.TryGetValue(plopIndex, out ulong ownerPeerId)
+            && ownerPeerId != 0
+            && ownerPeerId != actorPeerId)
+        {
+            return;
+        }
+
         _pendingSnapshotWashTimes.Remove(washer.Pointer);
         bool hadRemoteOwner = _remoteWasherOwners.Remove(plopIndex);
 
@@ -1369,7 +1834,15 @@ public static class AmbientSyncManager
             && StageOwnershipManager.CurrentStage != StageType.None;
     }
 
-    private static void SendFacilityPacket(FacilityKind kind, int plopIndex, byte action, int intArg, float floatArg, bool boolArg)
+    private static void SendFacilityPacket(
+        FacilityKind kind,
+        int plopIndex,
+        byte action,
+        int intArg,
+        float floatArg,
+        bool boolArg,
+        int intArg2 = 0,
+        bool boolArg2 = false)
     {
         new PacketFacilityInteract
         {
@@ -1378,8 +1851,10 @@ public static class AmbientSyncManager
             PlopIndex = plopIndex,
             Action = action,
             IntArg = intArg,
+            IntArg2 = intArg2,
             FloatArg = floatArg,
             BoolArg = boolArg,
+            BoolArg2 = boolArg2,
         }.Send();
     }
 

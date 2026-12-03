@@ -57,12 +57,7 @@ public abstract class BasePacket
             isStageRouted = true;
         }
 
-        using var stream = new MemoryStream();
-        using var writer = new BinaryWriter(stream, Encoding.UTF8);
-        writer.Write(Constants.NETWORK_MAGIC);
-        writer.Write((ushort)packetAttr.Type);
-        Serialize(writer);
-        var payload = stream.ToArray();
+        var payload = SerializeToPayload(packetAttr.Type);
 
         if (isStageRouted && NetworkManager.IsHost && routedTargetPeer == 0)
         {
@@ -74,6 +69,16 @@ public abstract class BasePacket
             return;
 
         NetworkManager.Transport?.SendPacket(routedTargetPeer, payload, packetAttr.Channel);
+    }
+
+    internal byte[] SerializeToPayload(PacketType packetType)
+    {
+        using var stream = new MemoryStream();
+        using var writer = new BinaryWriter(stream, Encoding.UTF8);
+        writer.Write(Constants.NETWORK_MAGIC);
+        writer.Write((ushort)packetType);
+        Serialize(writer);
+        return stream.ToArray();
     }
 }
 

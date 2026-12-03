@@ -1,9 +1,11 @@
 using System;
 using System.Linq;
+using ExposureUnnoticed2.Master.Stage;
 using ExposureUnnoticed2.Object3D.Player.Scripts;
 using ExposureUnnoticed2.Scripts.InGame;
 using SFM.Multiplayer.Core;
 using SFM.Multiplayer.Networking;
+using SFM.Multiplayer.Sync;
 using UnityEngine;
 using UnityEngine.UI;
 using UniverseLib.UI;
@@ -354,7 +356,7 @@ public class ConnectTab
 			: (NetworkManager.IsHandshakeComplete ? "<color=#40DADA>Connected as Client</color>" : "<color=#F3CC4D>Connecting...</color>");
 		_statusLabel.text = $"<b>Status:</b> {statusText}";
 		_peerIdLabel.text = $"<b>My Peer ID:</b> {(NetworkManager.IsHandshakeComplete ? NetworkManager.LocalPeerId.ToString() : "Pending...")}";
-		_stageLabel.text = $"<b>My Current Stage:</b> {NetworkManager.LocalStage}";
+		_stageLabel.text = $"<b>My Current Stage:</b> {FormatCurrentStageText()}";
 
 		_peersHeaderLabel.text = $"<b>Connected Players ({NetworkManager.Peers.Count}):</b>";
 
@@ -385,5 +387,30 @@ public class ConnectTab
 				}
 			}
 		}
+	}
+
+	private static string FormatCurrentStageText()
+	{
+		var localStage = NetworkManager.LocalStage;
+		if (localStage == StageType.None)
+			return "None";
+
+		if (!NetworkManager.IsHandshakeComplete
+			|| !StageOwnershipManager.HasResolvedOwnership
+			|| StageOwnershipManager.CurrentStage != localStage
+			|| StageOwnershipManager.CurrentOwnerPeerId == 0)
+		{
+			return $"{localStage} <color=#F3CC4D>(Resolving...)</color>";
+		}
+
+		if (StageOwnershipManager.IsLocalStageOwner)
+			return $"{localStage} <color=#40DA73>(Hosting Stage)</color>";
+
+		string ownerDisplay = NetworkManager.Peers.TryGetValue(StageOwnershipManager.CurrentOwnerPeerId, out var ownerPeer)
+			&& !string.IsNullOrWhiteSpace(ownerPeer.PlayerName)
+			? ownerPeer.PlayerName
+			: $"Peer {StageOwnershipManager.CurrentOwnerPeerId}";
+
+		return $"{localStage} <color=#40DADA>(Client - {ownerDisplay} controls Stage)</color>";
 	}
 }

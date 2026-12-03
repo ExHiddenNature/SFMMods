@@ -2,6 +2,7 @@ using Steamworks;
 using Steamworks.Data;
 using System;
 using System.Collections.Generic;
+using System.Reflection;
 using System.Runtime.InteropServices;
 
 namespace SFM.Multiplayer.Networking;
@@ -10,6 +11,12 @@ public class SteamworksTransport : INetworkTransport
 {
     public const uint AppId = 480; // SpaceWar developer test app
     private static bool _steamInitialized;
+    private static bool _debugOutputHooked;
+
+    // Facepunch.Steamworks 2.3.3 bug: ConnectionInfo.Identity returns `this.address` (IPAddress -> SteamId=0)
+    // instead of `this.identity`. Read the underlying internal `identity` field directly via reflection.
+    private static readonly FieldInfo? _connectionInfoIdentityField =
+        typeof(ConnectionInfo).GetField("identity", BindingFlags.Instance | BindingFlags.NonPublic);
 
     public bool IsRunning { get; private set; }
     public bool IsHost { get; private set; }
@@ -23,24 +30,60 @@ public class SteamworksTransport : INetworkTransport
     private MultiplayerConnectionManager? _connectionManager = null;
     private readonly Dictionary<uint, ulong> _connectionIdToPeer = new();
     private readonly Dictionary<ulong, Connection> _peerToConnection = new();
+    private ulong _fallbackPeerIdCounter = 1_000_000_000UL;
 
     public static bool EnsureSteamClient()
     {
         if (_steamInitialized)
-            return true;
+            return SteamClient.IsValid;
 
         try
         {
-            SteamClient.Init(AppId, true);
+            // asyncCallbacks: false ensures Dispatch runs strictly on Unity's main thread inside PollEvents()
+            SteamClient.Init(AppId, false);
             _steamInitialized = SteamClient.IsValid;
-            Plugin.Log.LogInfo($"[Steamworks] Steam Initialized (User={SteamClient.Name} SteamID={SteamClient.SteamId})");
-            return _steamInitialized;
+            if (!_steamInitialized)
+            {
+                Plugin.Log.LogError("[Steamworks] SteamClient.Init completed but SteamClient.IsValid is false.");
+                return false;
+            }
+
+            HookDebugOutput();
+            SteamNetworkingUtils.InitRelayNetworkAccess();
+            Plugin.Log.LogInfo($"[Steamworks] Steam Initialized (User={SteamClient.Name} SteamID={SteamClient.SteamId}, RelayStatus={SteamNetworkingUtils.Status})");
+            return true;
         }
         catch (Exception ex)
         {
             Plugin.Log.LogError($"[Steamworks] Failed to initialize SteamClient: {ex.Message}");
             return false;
         }
+    }
+
+    private static void HookDebugOutput()
+    {
+        if (_debugOutputHooked)
+            return;
+
+        _debugOutputHooked = true;
+        SteamNetworkingUtils.OnDebugOutput += (type, message) =>
+        {
+            switch (type)
+            {
+                case NetDebugOutput.Bug:
+                case NetDebugOutput.Error:
+                    Plugin.Log.LogError($"[Steamworks SDR/{type}] {message}");
+                    break;
+                case NetDebugOutput.Important:
+                case NetDebugOutput.Warning:
+                    Plugin.Log.LogWarning($"[Steamworks SDR/{type}] {message}");
+                    break;
+                default:
+                    Plugin.Log.LogInfo($"[Steamworks SDR/{type}] {message}");
+                    break;
+            }
+        };
+        SteamNetworkingUtils.DebugLevel = NetDebugOutput.Important;
     }
 
     public bool StartHost(int port = 7777)
@@ -54,14 +97,19 @@ public class SteamworksTransport : INetworkTransport
 
         try
         {
+            if (SteamNetworkingUtils.Status != SteamNetworkingAvailability.Current)
+                SteamNetworkingUtils.InitRelayNetworkAccess();
+
             _socketServer = SteamNetworkingSockets.CreateRelaySocket<MultiplayerSocketServer>(0);
             _socketServer.Transport = this;
             IsRunning = true;
-            Plugin.Log.LogInfo($"[Steamworks] Host Relay Socket started. My SteamID: {LocalPeerId}");
+            Plugin.Log.LogInfo($"[Steamworks] Host Relay Socket started. My SteamID: {LocalPeerId} (RelayStatus={SteamNetworkingUtils.Status})");
             return true;
         }
         catch (Exception ex)
         {
+            IsHost = false;
+            LocalPeerId = 0;
             Plugin.Log.LogError($"[Steamworks] Error starting host socket: {ex.Message}");
             return false;
         }
@@ -76,23 +124,32 @@ public class SteamworksTransport : INetworkTransport
         IsHost = false;
         LocalPeerId = 0;
 
-        if (!ulong.TryParse(addressOrSteamId, out var targetSteamId))
+        string trimmed = addressOrSteamId?.Trim() ?? "";
+        if (!ulong.TryParse(trimmed, out var targetSteamId) || targetSteamId == 0)
         {
-            Plugin.Log.LogError($"[Steamworks] Invalid SteamID string: {addressOrSteamId}");
+            Plugin.Log.LogError($"[Steamworks] Invalid SteamID string: '{addressOrSteamId}'");
             return false;
         }
 
+        if (targetSteamId == (ulong)SteamClient.SteamId)
+            Plugin.Log.LogWarning($"[Steamworks] Target SteamID ({targetSteamId}) matches local SteamClient.SteamId; Steam P2P relay connections require two distinct Steam accounts.");
+
         try
         {
+            if (SteamNetworkingUtils.Status != SteamNetworkingAvailability.Current)
+                SteamNetworkingUtils.InitRelayNetworkAccess();
+
             _connectionManager = SteamNetworkingSockets.ConnectRelay<MultiplayerConnectionManager>(targetSteamId);
             _connectionManager.Transport = this;
+            _connectionManager.TargetSteamId = targetSteamId;
             IsRunning = true;
-            Plugin.Log.LogInfo($"[Steamworks] Connecting to Host SteamID: {targetSteamId}...");
+            Plugin.Log.LogInfo($"[Steamworks] Connecting to Host SteamID: {targetSteamId} (ConnId={_connectionManager.Connection.Id}, RelayStatus={SteamNetworkingUtils.Status})...");
             return true;
         }
         catch (Exception ex)
         {
-            Plugin.Log.LogError($"[Steamworks] Error connecting to SteamID: {ex.Message}");
+            _connectionManager = null;
+            Plugin.Log.LogError($"[Steamworks] Error connecting to SteamID {targetSteamId}: {ex.Message}");
             return false;
         }
     }
@@ -102,23 +159,40 @@ public class SteamworksTransport : INetworkTransport
         if (!IsRunning || data == null || data.Length == 0)
             return;
 
-        var sendType = channel == PacketChannel.Reliable ? SendType.Reliable : SendType.Unreliable;
+        var sendType = channel == PacketChannel.Reliable
+            ? (SendType.Reliable | SendType.NoNagle)
+            : SendType.Unreliable;
+
         if (!IsHost)
         {
-            // Send to the host
-            _connectionManager?.Connection.SendMessage(data, sendType);
+            if (_connectionManager == null)
+                return;
+
+            var res = _connectionManager.Connection.SendMessage(data, sendType);
+            if (res != Result.OK && channel == PacketChannel.Reliable)
+                Plugin.Log.LogWarning($"[Steamworks] Client SendMessage failed: {res}");
         }
         else if (onlyPeerId != 0)
         {
-            // Send only to this client
             if (_peerToConnection.TryGetValue(onlyPeerId, out var connection))
-                connection.SendMessage(data, sendType);
+            {
+                var res = connection.SendMessage(data, sendType);
+                if (res != Result.OK && channel == PacketChannel.Reliable)
+                    Plugin.Log.LogWarning($"[Steamworks] Host SendMessage to peer {onlyPeerId} failed: {res}");
+            }
+            else
+            {
+                Plugin.Log.LogWarning($"[Steamworks] SendPacket dropped: no active connection for peer {onlyPeerId}");
+            }
         }
         else
         {
-            // Send to everyone
             foreach (var (peerId, connection) in _peerToConnection)
-                connection.SendMessage(data, sendType);
+            {
+                var res = connection.SendMessage(data, sendType);
+                if (res != Result.OK && channel == PacketChannel.Reliable)
+                    Plugin.Log.LogWarning($"[Steamworks] Host broadcast SendMessage to peer {peerId} failed: {res}");
+            }
         }
     }
 
@@ -137,7 +211,7 @@ public class SteamworksTransport : INetworkTransport
         if (peerId != 0)
             return peerId;
 
-        return SteamClient.IsValid ? (ulong)SteamClient.SteamId : 0;
+        return _fallbackPeerIdCounter++;
     }
 
     public void Disconnect()
@@ -147,6 +221,17 @@ public class SteamworksTransport : INetworkTransport
 
         try
         {
+            foreach (var connection in _peerToConnection.Values)
+            {
+                try
+                {
+                    connection.Close(false, 0, "Host disconnected");
+                }
+                catch
+                {
+                }
+            }
+
             _socketServer?.Close();
             _connectionManager?.Close();
         }
@@ -204,44 +289,76 @@ public class SteamworksTransport : INetworkTransport
 
     internal void HandleServerConnecting(Connection connection, ConnectionInfo info)
     {
-        connection.Accept();
-        Plugin.Log.LogInfo($"[Steamworks] Accepted incoming connection from: {info.Identity.SteamId}");
+        var remoteSteamId = GetRemoteSteamId(info);
+        var acceptResult = connection.Accept();
+        if (acceptResult != Result.OK)
+            Plugin.Log.LogWarning($"[Steamworks] AcceptConnection returned {acceptResult} for remote SteamID {remoteSteamId} (ConnId={connection.Id})");
+        else
+            Plugin.Log.LogInfo($"[Steamworks] Accepted incoming connection from SteamID {remoteSteamId} (ConnId={connection.Id})");
     }
 
     internal void HandleServerConnected(Connection connection, ConnectionInfo info)
     {
-        var peerId = CreatePeerId(info.Identity.SteamId);
+        var remoteSteamId = GetRemoteSteamId(info);
+        if (remoteSteamId == 0)
+            Plugin.Log.LogWarning($"[Steamworks] Connected client on ConnId={connection.Id} reported SteamID 0; assigning fallback PeerId.");
+
+        var peerId = CreatePeerId(remoteSteamId);
         _connectionIdToPeer[connection.Id] = peerId;
         _peerToConnection[peerId] = connection;
 
-        Plugin.Log.LogInfo($"[Steamworks] Client Connected: SteamID {peerId}");
+        Plugin.Log.LogInfo($"[Steamworks] Client Connected: SteamID {peerId} (ConnId={connection.Id})");
         OnPeerConnected?.Invoke(peerId);
     }
 
     internal void HandleServerDisconnected(Connection connection, ConnectionInfo info)
     {
+        string detail = $"State={info.State}, EndReason={info.EndReason}";
         if (_connectionIdToPeer.TryGetValue(connection.Id, out var peerId))
         {
             _connectionIdToPeer.Remove(connection.Id);
             _peerToConnection.Remove(peerId);
 
-            Plugin.Log.LogInfo($"[Steamworks] Client Disconnected: SteamID {peerId}");
-            OnPeerDisconnected?.Invoke(peerId, "Disconnected");
+            Plugin.Log.LogInfo($"[Steamworks] Client Disconnected: SteamID {peerId} ({detail})");
+            OnPeerDisconnected?.Invoke(peerId, detail);
+        }
+        else
+        {
+            var remoteSteamId = GetRemoteSteamId(info);
+            Plugin.Log.LogWarning($"[Steamworks] Unregistered incoming connection {connection.Id} closed (SteamID={remoteSteamId}, {detail})");
         }
     }
 
     internal void HandleClientConnected(ConnectionInfo info)
     {
-        var hostPeerId = info.Identity.SteamId;
-        Plugin.Log.LogInfo($"[Steamworks] Connected to Host: SteamID {hostPeerId}");
+        var hostPeerId = GetRemoteSteamId(info);
+        if (hostPeerId == 0 && _connectionManager != null)
+            hostPeerId = _connectionManager.TargetSteamId;
+
+        if (_connectionManager != null && hostPeerId != 0)
+            _connectionManager.TargetSteamId = hostPeerId;
+
+        Plugin.Log.LogInfo($"[Steamworks] Connected to Host: SteamID {hostPeerId} (State={info.State})");
         OnPeerConnected?.Invoke(hostPeerId);
     }
 
     internal void HandleClientDisconnected(ConnectionInfo info)
     {
-        var hostPeerId = info.Identity.SteamId;
-        Plugin.Log.LogInfo($"[Steamworks] Disconnected from Host: SteamID {hostPeerId}");
-        OnPeerDisconnected?.Invoke(hostPeerId, "Disconnected from host");
+        var hostPeerId = GetRemoteSteamId(info);
+        if (hostPeerId == 0 && _connectionManager != null)
+            hostPeerId = _connectionManager.TargetSteamId;
+
+        string detail = $"State={info.State}, EndReason={info.EndReason}";
+        Plugin.Log.LogWarning($"[Steamworks] Disconnected from Host SteamID {hostPeerId} ({detail})");
+        OnPeerDisconnected?.Invoke(hostPeerId, detail);
+    }
+
+    internal ulong ResolveServerMessagePeerId(Connection connection, NetIdentity identity)
+    {
+        if (_connectionIdToPeer.TryGetValue(connection.Id, out var peerId))
+            return peerId;
+
+        return identity.IsSteamId ? (ulong)identity.SteamId : 0UL;
     }
 
     internal void HandleMessageReceived(ulong peerId, IntPtr dataPtr, int size, PacketChannel channel)
@@ -253,6 +370,24 @@ public class SteamworksTransport : INetworkTransport
 
         OnDataReceived?.Invoke(peerId, buffer, channel);
     }
+
+    private static ulong GetRemoteSteamId(ConnectionInfo info)
+    {
+        if (_connectionInfoIdentityField != null)
+        {
+            try
+            {
+                if (_connectionInfoIdentityField.GetValue(info) is NetIdentity realIdentity && realIdentity.IsSteamId)
+                    return realIdentity.SteamId;
+            }
+            catch (Exception ex)
+            {
+                Plugin.Log.LogWarning($"[Steamworks] Failed to inspect ConnectionInfo.identity: {ex.Message}");
+            }
+        }
+
+        return info.Identity.IsSteamId ? (ulong)info.Identity.SteamId : 0UL;
+    }
 }
 
 public class MultiplayerSocketServer : SocketManager
@@ -261,7 +396,7 @@ public class MultiplayerSocketServer : SocketManager
 
     public override void OnConnecting(Connection connection, ConnectionInfo info)
     {
-        base.OnConnecting(connection, info);
+        // Do not call base.OnConnecting (it also calls connection.Accept() when Interface == null)
         Transport?.HandleServerConnecting(connection, info);
     }
 
@@ -279,7 +414,7 @@ public class MultiplayerSocketServer : SocketManager
 
     public override void OnMessage(Connection connection, NetIdentity identity, IntPtr data, int size, long messageNum, long recvTime, int channel)
     {
-        var peerId = identity.SteamId;
+        var peerId = Transport?.ResolveServerMessagePeerId(connection, identity) ?? (ulong)identity.SteamId;
         Transport?.HandleMessageReceived(peerId, data, size, channel == 0 ? PacketChannel.Unreliable : PacketChannel.Reliable);
     }
 }
@@ -292,7 +427,6 @@ public class MultiplayerConnectionManager : ConnectionManager
     public override void OnConnected(ConnectionInfo info)
     {
         base.OnConnected(info);
-        TargetSteamId = info.Identity.SteamId;
         Transport?.HandleClientConnected(info);
     }
 

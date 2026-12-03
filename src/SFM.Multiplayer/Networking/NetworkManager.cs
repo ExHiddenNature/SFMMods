@@ -21,6 +21,8 @@ public class NetworkPeer
     public ulong PeerId { get; set; }
     public string PlayerName { get; set; } = null!;
     public StageType CurrentStage { get; set; } = StageType.None;
+    public bool HasStageSequence { get; set; }
+    public ushort LastStageSequence { get; set; }
     public Vector3 SpawnPosition { get; set; } = Vector3.zero;
     public float SpawnRotationY { get; set; } = 0f;
 
@@ -40,6 +42,7 @@ public static class NetworkManager
     public static bool IsHost => Transport != null && Transport.IsHost;
     public static ulong LocalPeerId = 0;
     public static ulong HostPeerId = 0;
+    public static ushort LocalStageSequence { get; private set; }
 
     public static string LocalPlayerName { get; private set; } = "Manaka";
     public static StageType LocalStage => InGameManager.Instance?.CurrentStageController?.StageType ?? StageType.None;
@@ -192,13 +195,19 @@ public static class NetworkManager
         if (!IsHandshakeComplete)
             return;
 
+        LocalStageSequence = unchecked((ushort)(LocalStageSequence + 1));
+        if (LocalStageSequence == 0)
+            LocalStageSequence = 1;
+
         StageType oldStage = StageType.None;
         if (Peers.TryGetValue(LocalPeerId, out var localPeer))
         {
-            if (localPeer.CurrentStage == stage)
+            if (localPeer.CurrentStage == stage && localPeer.HasStageSequence)
                 return;
             oldStage = localPeer.CurrentStage;
             localPeer.CurrentStage = stage;
+            localPeer.LastStageSequence = LocalStageSequence;
+            localPeer.HasStageSequence = true;
         }
 
         if (IsHost)
@@ -210,6 +219,7 @@ public static class NetworkManager
         {
             PeerId = LocalPeerId,
             Stage = stage,
+            StageSequence = LocalStageSequence,
         }.Send();
     }
 
@@ -241,6 +251,8 @@ public static class NetworkManager
             Plugin.Log.LogInfo($"[NetworkManager] Started host. LocalPeerId: {LocalPeerId}, HostPeerId: {HostPeerId}");
             return true;
         }
+
+        Disconnect();
         return false;
     }
 
@@ -250,7 +262,11 @@ public static class NetworkManager
         LocalPeerId = 0;
         HostPeerId = 0;
         SetupTransport(transport);
-        return transport.Connect(targetAddressOrSteamId, port);
+        if (transport.Connect(targetAddressOrSteamId, port))
+            return true;
+
+        Disconnect();
+        return false;
     }
 
     public static void Disconnect()
@@ -272,7 +288,9 @@ public static class NetworkManager
 
             LocalPeerId = 0;
             HostPeerId = 0;
+            LocalStageSequence = 0;
             Peers.Clear();
+            PlayerSyncManager.ClearPendingCustomization();
             StageOwnershipManager.ClearAll();
             RemotePlayerManager.ClearAll();
         }
@@ -316,6 +334,7 @@ public static class NetworkManager
             Peers.Remove(peerId);
             RemotePlayerManager.OnPeerRemoved(peerId);
             AmbientSyncManager.OnPeerLeftCurrentStage(peerId);
+            NpcDetectionSyncManager.OnPeerLeftCurrentStage(peerId);
         }
 
         if (IsHost)
@@ -327,9 +346,9 @@ public static class NetworkManager
                 Reason = reason,
             }.Send();
         }
-        else if (peerId == HostPeerId)
+        else if (!IsHandshakeComplete || peerId == HostPeerId)
         {
-            // Host disconnected
+            // Host disconnected or connection failed before handshake completed
             Disconnect();
         }
     }
@@ -390,8 +409,12 @@ public static class NetworkManager
                     return;
                 }
 
-                if (IsHost)
+                byte[] stageRelayData = data;
+                if (IsHost && stagePacket.SenderPeerId != senderPeerId)
+                {
                     stagePacket.SenderPeerId = senderPeerId;
+                    stageRelayData = packet.SerializeToPayload(packetType);
+                }
 
                 shouldRelayStagePacket = IsHost && senderPeerId != LocalPeerId;
                 bool isForLocalPeer = stagePacket.TargetPeerId != 0
@@ -421,16 +444,17 @@ public static class NetworkManager
                     if (stagePacket.TargetPeerId != 0)
                     {
                         if (stagePacket.TargetPeerId != LocalPeerId && Peers.ContainsKey(stagePacket.TargetPeerId))
-                            Transport?.SendPacket(stagePacket.TargetPeerId, data, relayChannel);
+                            Transport?.SendPacket(stagePacket.TargetPeerId, stageRelayData, relayChannel);
                     }
                     else
                     {
-                        SendToStagePeers(stagePacket.Stage, data, relayChannel, excludePeerId: senderPeerId);
+                        SendToStagePeers(stagePacket.Stage, stageRelayData, relayChannel, excludePeerId: senderPeerId);
                     }
                 }
                 return;
             }
 
+            byte[]? rewrittenRelayData = null;
             foreach (var (packetFlags, callback) in entries)
             {
                 if (packetFlags.HasFlag(PacketFlags.IgnoreSelf))
@@ -465,17 +489,20 @@ public static class NetworkManager
                 }
 
                 if (IsHost && peerKnown && packet is IPlayerPacket senderPacket && senderPacket.PeerId != senderPeerId)
+                {
                     senderPacket.PeerId = senderPeerId;
+                    rewrittenRelayData ??= packet.SerializeToPayload(packetType);
+                }
 
                 callback(senderPeerId, packet);
                 handledValidly = true;
             }
 
-            // Host zero-copy relay: Only relay authenticated player packets using authoritative PacketAttribute.Channel
+            // Host relay: Only relay authenticated player packets using authoritative PacketAttribute.Channel
             if (IsHost && peerKnown && senderPeerId != LocalPeerId && packet is IPlayerPacket && handledValidly)
             {
                 var relayChannel = _packetChannels.TryGetValue(packetType, out var registeredChannel) ? registeredChannel : channel;
-                RelayPacketToOthers(senderPeerId, data, relayChannel);
+                RelayPacketToOthers(senderPeerId, rewrittenRelayData ?? data, relayChannel);
             }
         }
         catch (Exception ex)
@@ -530,6 +557,16 @@ public static class NetworkManager
 
         ulong assignedPeerId = Transport?.CreatePeerId(senderPeerId) ?? senderPeerId;
 
+        if (Peers.TryGetValue(assignedPeerId, out var stalePeer))
+        {
+            Plugin.Log.LogWarning($"[NetworkManager] Peer {assignedPeerId} ('{stalePeer.PlayerName}') rejoining before disconnect cleanup; scrubbing stale session.");
+            Peers.Remove(assignedPeerId);
+            RemotePlayerManager.OnPeerRemoved(assignedPeerId);
+            AmbientSyncManager.OnPeerLeftCurrentStage(assignedPeerId);
+            NpcDetectionSyncManager.OnPeerLeftCurrentStage(assignedPeerId);
+            StageOwnershipManager.HostOnPeerLeft(assignedPeerId, stalePeer.CurrentStage);
+        }
+
         // Build list of already connected peers (excluding host and the joining peer)
         var existingList = new List<PeerInfoSnapshot>();
         foreach (var existing in Peers.Values)
@@ -544,6 +581,14 @@ public static class NetworkManager
                 });
             }
         }
+
+        var newPeer = new NetworkPeer
+        {
+            PeerId = assignedPeerId,
+            PlayerName = packet.PlayerName,
+            CurrentStage = packet.CurrentStage,
+        };
+        Peers[assignedPeerId] = newPeer;
 
         new PacketClientJoinResponse
         {
@@ -569,14 +614,6 @@ public static class NetworkManager
                 }.Send(existingPeerId);
             }
         }
-
-        var newPeer = new NetworkPeer
-        {
-            PeerId = assignedPeerId,
-            PlayerName = packet.PlayerName,
-            CurrentStage = packet.CurrentStage,
-        };
-        Peers[assignedPeerId] = newPeer;
 
         Plugin.Log.LogInfo($"[NetworkManager] Client '{packet.PlayerName}' joined successfully with PeerId {assignedPeerId}");
 
@@ -670,6 +707,13 @@ public static class NetworkManager
         if (packet.PeerId == LocalPeerId)
             return;
 
+        if (Peers.ContainsKey(packet.PeerId))
+        {
+            RemotePlayerManager.OnPeerRemoved(packet.PeerId);
+            AmbientSyncManager.OnPeerLeftCurrentStage(packet.PeerId);
+            NpcDetectionSyncManager.OnPeerLeftCurrentStage(packet.PeerId);
+        }
+
         var peer = new NetworkPeer
         {
             PeerId = packet.PeerId,
@@ -691,28 +735,57 @@ public static class NetworkManager
             Plugin.Log.LogInfo($"[NetworkManager] Remote peer left: {peer.PlayerName} (ID: {packet.PeerId}). Reason: {packet.Reason}");
             RemotePlayerManager.OnPeerRemoved(packet.PeerId);
             AmbientSyncManager.OnPeerLeftCurrentStage(packet.PeerId);
+            NpcDetectionSyncManager.OnPeerLeftCurrentStage(packet.PeerId);
         }
+    }
+
+    internal static bool TryApplyPeerStageTransition(ulong peerId, StageType newStage, ushort stageSequence, string source)
+    {
+        if (!Peers.TryGetValue(peerId, out var peer))
+            return false;
+
+        if (stageSequence != 0)
+        {
+            if (peer.HasStageSequence)
+            {
+                short diff = unchecked((short)(stageSequence - peer.LastStageSequence));
+                if (diff < 0)
+                    return false;
+                if (diff == 0 && peer.CurrentStage == newStage)
+                    return true;
+            }
+
+            peer.LastStageSequence = stageSequence;
+            peer.HasStageSequence = true;
+        }
+
+        if (peer.CurrentStage == newStage)
+            return true;
+
+        var oldStage = peer.CurrentStage;
+        peer.CurrentStage = newStage;
+        Plugin.Log.LogInfo($"[NetworkManager] Peer '{peer.PlayerName}' ({peerId}) moved {oldStage} -> {newStage} (seq={stageSequence}, via={source})");
+        RemotePlayerManager.OnPeerStageChanged(peerId, newStage);
+
+        if (newStage != StageOwnershipManager.CurrentStage)
+        {
+            AmbientSyncManager.OnPeerLeftCurrentStage(peerId);
+            NpcDetectionSyncManager.OnPeerLeftCurrentStage(peerId);
+        }
+
+        if (IsHost && !peer.IsLocal)
+        {
+            PlacedObjectSyncManager.SendStageObjects(peerId, newStage);
+            StageOwnershipManager.HostOnPeerStageChanged(peerId, oldStage, newStage);
+        }
+
+        return true;
     }
 
     [PacketListener(PacketTarget.Both, PacketFlags.IgnoreSelf)]
     private static void HandlePacketPeerStageChanged(ulong senderPeerId, PacketPeerStageChanged packet)
     {
-        if (Peers.TryGetValue(packet.PeerId, out var peer))
-        {
-            var oldStage = peer.CurrentStage;
-            peer.CurrentStage = packet.Stage;
-            Plugin.Log.LogInfo($"[NetworkManager] Peer '{peer.PlayerName}' ({packet.PeerId}) moved to stage {packet.Stage}");
-            RemotePlayerManager.OnPeerStageChanged(packet.PeerId, packet.Stage);
-
-            if (packet.Stage != StageOwnershipManager.CurrentStage)
-                AmbientSyncManager.OnPeerLeftCurrentStage(packet.PeerId);
-
-            if (IsHost && !peer.IsLocal)
-            {
-                PlacedObjectSyncManager.SendStageObjects(packet.PeerId, packet.Stage);
-                StageOwnershipManager.HostOnPeerStageChanged(packet.PeerId, oldStage, packet.Stage);
-            }
-        }
+        TryApplyPeerStageTransition(packet.PeerId, packet.Stage, packet.StageSequence, "PeerStageChanged");
     }
 
     [PacketListener(PacketTarget.Both, PacketFlags.IgnoreSelf)]

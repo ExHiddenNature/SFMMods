@@ -156,11 +156,13 @@ public class PacketPeerStageChanged : BasePacket, IPlayerPacket
 {
     public ulong PeerId { get; set; }
     public StageType Stage;
+    public ushort StageSequence;
 
     public override void Serialize(BinaryWriter writer)
     {
         writer.Write(PeerId);
         writer.Write((byte)Stage);
+        writer.Write(StageSequence);
     }
 
     public static PacketPeerStageChanged Deserialize(BinaryReader reader)
@@ -169,6 +171,7 @@ public class PacketPeerStageChanged : BasePacket, IPlayerPacket
         {
             PeerId = reader.ReadUInt64(),
             Stage = (StageType)reader.ReadByte(),
+            StageSequence = reader.ReadUInt16(),
         };
     }
 }

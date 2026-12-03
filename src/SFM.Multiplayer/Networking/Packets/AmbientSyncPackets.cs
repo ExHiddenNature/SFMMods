@@ -295,8 +295,10 @@ public class PacketFacilityInteract : BasePacket, IStageRoutedPacket
     public int PlopIndex;
     public byte Action;
     public int IntArg;
+    public int IntArg2;
     public float FloatArg;
     public bool BoolArg;
+    public bool BoolArg2;
 
     public override void Serialize(BinaryWriter writer)
     {
@@ -307,8 +309,10 @@ public class PacketFacilityInteract : BasePacket, IStageRoutedPacket
         writer.Write(PlopIndex);
         writer.Write(Action);
         writer.Write(IntArg);
+        writer.Write(IntArg2);
         writer.Write(FloatArg);
         writer.Write(BoolArg);
+        writer.Write(BoolArg2);
     }
 
     public static PacketFacilityInteract Deserialize(BinaryReader reader)
@@ -322,8 +326,10 @@ public class PacketFacilityInteract : BasePacket, IStageRoutedPacket
             PlopIndex = reader.ReadInt32(),
             Action = reader.ReadByte(),
             IntArg = reader.ReadInt32(),
+            IntArg2 = reader.ReadInt32(),
             FloatArg = reader.ReadSingle(),
             BoolArg = reader.ReadBoolean(),
+            BoolArg2 = reader.ReadBoolean(),
         };
     }
 }

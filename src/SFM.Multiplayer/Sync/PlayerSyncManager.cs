@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using ExposureUnnoticed2.Master.Action;
 using ExposureUnnoticed2.Object3D.Player.Scripts;
+using ExposureUnnoticed2.Object3D.Player.Scripts.Other;
 using ExposureUnnoticed2.Scripts.InGame;
 using SFM.Multiplayer.Attributes;
 using SFM.Multiplayer.Networking;
@@ -14,6 +15,9 @@ public static class PlayerSyncManager
 {
     private static float _animSendTimer;
     private const float AnimSendInterval = 0.033f; // ~30Hz
+    private const float CustomizationDebounceSeconds = 1.0f;
+    private static bool _hasPendingCustomization;
+    private static float _customizationSendAt;
 
     // Animator Parameter Hashes
     public static readonly int HashSpeed = Animator.StringToHash("Speed");
@@ -231,6 +235,12 @@ public static class PlayerSyncManager
             }
         }
 
+        CaptureLocalBodyPaintState(
+            out float paintRemainTime,
+            out BodyPaintController.State paintState,
+            out float paintAlpha,
+            out bool isPaintReusable);
+
         return new PacketPlayerEquipment
         {
             PeerId = peerId,
@@ -244,15 +254,85 @@ public static class PlayerSyncManager
             AttachedHandcuffType = stateData.AttachedHandcuffType,
             IsActiveFutanari = stateData.IsActiveFutanari,
 
+            BodyPaintRemainTime = paintRemainTime,
+            BodyPaintState = paintState,
+            BodyPaintAlpha = paintAlpha,
+            IsBodyPaintReusable = isPaintReusable,
+
             ActiveCosplayParts = cosplayParts,
             CosplayOptions = cosplayOptions,
         };
+    }
+
+    private static void CaptureLocalBodyPaintState(
+        out float remainTime,
+        out BodyPaintController.State state,
+        out float alpha,
+        out bool isReusable)
+    {
+        var stateData = GameState.GameStateData;
+        var paintCtrl = PlayerController.Instance?.Pca?.BodyPaintController;
+
+        remainTime = stateData != null ? Mathf.Max(0f, stateData.PlayerRemainBodyPaintTime) : 0f;
+        isReusable = stateData != null && stateData.IsActiveBodyPaintReusable;
+
+        if (paintCtrl != null)
+        {
+            state = paintCtrl.currentState;
+            alpha = paintCtrl.alpha != null ? paintCtrl.alpha.Current : -1f;
+        }
+        else
+        {
+            state = BodyPaintController.State.NoActiveNoMaterial;
+            alpha = -1f;
+        }
+    }
+
+    public static void ScheduleLocalCustomizationSync()
+    {
+        if (!NetworkManager.IsConnected || !NetworkManager.IsHandshakeComplete)
+            return;
+
+        _hasPendingCustomization = true;
+        _customizationSendAt = Time.unscaledTime + CustomizationDebounceSeconds;
+    }
+
+    public static void Update()
+    {
+        if (!NetworkManager.IsConnected || !NetworkManager.IsHandshakeComplete)
+        {
+            _hasPendingCustomization = false;
+            return;
+        }
+
+        if (_hasPendingCustomization && Time.unscaledTime >= _customizationSendAt)
+        {
+            _hasPendingCustomization = false;
+            SendLocalCustomization();
+        }
+    }
+
+    public static void FlushPendingCustomization()
+    {
+        if (!_hasPendingCustomization)
+            return;
+
+        _hasPendingCustomization = false;
+        SendLocalCustomization();
+    }
+
+    public static void ClearPendingCustomization()
+    {
+        _hasPendingCustomization = false;
     }
 
     public static void SendLocalCustomization(ulong targetPeerId = 0)
     {
         if (!NetworkManager.IsConnected || !NetworkManager.IsHandshakeComplete)
             return;
+
+        if (targetPeerId == 0)
+            _hasPendingCustomization = false;
 
         var packet = BuildLocalCustomizationPacket(NetworkManager.LocalPeerId);
         if (packet == null)
@@ -281,12 +361,14 @@ public static class PlayerSyncManager
 
     public static void UpdateAnimation()
     {
-        if (!NetworkManager.IsConnected ||
-            !NetworkManager.IsHandshakeComplete ||
-            Networking.NetworkManager.LocalStage == ExposureUnnoticed2.Master.Stage.StageType.None)
-        {
+        if (!NetworkManager.IsConnected || !NetworkManager.IsHandshakeComplete)
             return;
-        }
+
+        var localStage = NetworkManager.Peers.TryGetValue(NetworkManager.LocalPeerId, out var localPeer)
+            ? localPeer.CurrentStage
+            : NetworkManager.LocalStage;
+        if (localStage == ExposureUnnoticed2.Master.Stage.StageType.None)
+            return;
 
         _animSendTimer += Time.unscaledDeltaTime;
         if (_animSendTimer < AnimSendInterval)
@@ -320,9 +402,17 @@ public static class PlayerSyncManager
             }
         }
 
+        CaptureLocalBodyPaintState(
+            out float paintRemainTime,
+            out BodyPaintController.State paintState,
+            out float paintAlpha,
+            out bool isPaintReusable);
+
         new PacketPlayerAnimationContinuous
         {
             PeerId = NetworkManager.LocalPeerId,
+            Stage = localStage,
+            StageSequence = NetworkManager.LocalStageSequence,
 
             Position = t.position,
             RotationY = t.eulerAngles.y,
@@ -353,6 +443,11 @@ public static class PlayerSyncManager
             IsGamanBaibu = animator.GetBool(HashIsGamanBaibu),
             HadBasket = animator.GetBool(HashHadBasket),
             FaceId = animator.GetInteger(HashFaceId),
+
+            BodyPaintRemainTime = paintRemainTime,
+            BodyPaintState = paintState,
+            BodyPaintAlpha = paintAlpha,
+            IsBodyPaintReusable = isPaintReusable,
 
             LayerWeights = layerWeights,
             CoatBlendShapes = coatBlendShapes,
@@ -413,6 +508,9 @@ public static class PlayerSyncManager
     [PacketListener(PacketTarget.Both, PacketFlags.IgnoreSelf)]
     private static void HandlePlayerAnimationContinuous(ulong senderPeerId, PacketPlayerAnimationContinuous packet)
     {
+        if (!NetworkManager.TryApplyPeerStageTransition(packet.PeerId, packet.Stage, packet.StageSequence, "AnimSelfHeal"))
+            return;
+
         RemotePlayerManager.ApplyAnimation(packet.PeerId, packet);
         OnRemoteAnimationReceived?.Invoke(packet.PeerId, packet);
     }

@@ -1,4 +1,5 @@
 using System;
+using ExposureUnnoticed2.Master.Item;
 using ExposureUnnoticed2.Object3D.Player.Scripts;
 using ExposureUnnoticed2.Object3D.Player.Scripts.Other;
 using ExposureUnnoticed2.ObjectUI.InventoryPanel.PartsOptionSetupPanel;
@@ -19,10 +20,10 @@ public static class PlayerCustomizationPatches
     {
         try
         {
-            if (PlayerController.Instance?.Pca?.PlayerBodyCustomizeAdjuster != __instance)
+            if (PuppetAvatarController.IsApplyingPuppetState || PlayerController.Instance?.Pca?.PlayerBodyCustomizeAdjuster != __instance)
                 return;
 
-            PlayerSyncManager.SendLocalCustomization();
+            PlayerSyncManager.ScheduleLocalCustomizationSync();
         }
         catch (Exception ex)
         {
@@ -36,10 +37,10 @@ public static class PlayerCustomizationPatches
     {
         try
         {
-            if (PlayerController.Instance?.Pca?.PlayerHairController != __instance)
+            if (PuppetAvatarController.IsApplyingPuppetState || PlayerController.Instance?.Pca?.PlayerHairController != __instance)
                 return;
 
-            PlayerSyncManager.SendLocalCustomization();
+            PlayerSyncManager.ScheduleLocalCustomizationSync();
         }
         catch (Exception ex)
         {
@@ -53,10 +54,10 @@ public static class PlayerCustomizationPatches
     {
         try
         {
-            if (PlayerController.Instance?.Pca?.PlayerBodyMaterialController != __instance)
+            if (PuppetAvatarController.IsApplyingPuppetState || PlayerController.Instance?.Pca?.PlayerBodyMaterialController != __instance)
                 return;
 
-            PlayerSyncManager.SendLocalCustomization();
+            PlayerSyncManager.ScheduleLocalCustomizationSync();
         }
         catch (Exception ex)
         {
@@ -70,7 +71,7 @@ public static class PlayerCustomizationPatches
     {
         try
         {
-            if (PlayerController.Instance?.Pca?.PlayerClothes != __instance)
+            if (PuppetAvatarController.IsApplyingPuppetState || PlayerController.Instance?.Pca?.PlayerClothes != __instance)
                 return;
 
             PlayerSyncManager.SendLocalEquipment();
@@ -88,7 +89,7 @@ public static class PlayerCustomizationPatches
     {
         try
         {
-            if (PlayerController.Instance?.Pca?.PlayerClothes != __instance)
+            if (PuppetAvatarController.IsApplyingPuppetState || PlayerController.Instance?.Pca?.PlayerClothes != __instance)
                 return;
 
             PlayerSyncManager.SendLocalEquipment();
@@ -105,7 +106,7 @@ public static class PlayerCustomizationPatches
     {
         try
         {
-            if (PlayerController.Instance?.Pca?.PlayerClothes != __instance)
+            if (PuppetAvatarController.IsApplyingPuppetState || PlayerController.Instance?.Pca?.PlayerClothes != __instance)
                 return;
 
             PlayerSyncManager.SendLocalEquipment();
@@ -122,7 +123,7 @@ public static class PlayerCustomizationPatches
     {
         try
         {
-            if (PlayerController.Instance?.Pca?.PlayerClothes != __instance)
+            if (PuppetAvatarController.IsApplyingPuppetState || PlayerController.Instance?.Pca?.PlayerClothes != __instance)
                 return;
 
             PlayerSyncManager.SendLocalEquipment();
@@ -140,7 +141,7 @@ public static class PlayerCustomizationPatches
     {
         try
         {
-            if (PlayerController.Instance?.Pca?.PlayerCosplayManager != __instance)
+            if (PuppetAvatarController.IsApplyingPuppetState || PlayerController.Instance?.Pca?.PlayerCosplayManager != __instance)
                 return;
 
             PlayerSyncManager.SendLocalEquipment();
@@ -157,7 +158,7 @@ public static class PlayerCustomizationPatches
     {
         try
         {
-            if (PlayerController.Instance?.Pca?.PlayerCosplayManager != __instance)
+            if (PuppetAvatarController.IsApplyingPuppetState || PlayerController.Instance?.Pca?.PlayerCosplayManager != __instance)
                 return;
 
             PlayerSyncManager.SendLocalEquipment();
@@ -168,30 +169,13 @@ public static class PlayerCustomizationPatches
         }
     }
 
-    [HarmonyPatch(typeof(PlayerCostumeController), nameof(PlayerCostumeController.SetupCostumeFromGameState))]
-    [HarmonyPostfix]
-    public static void SetupCostumeFromGameState_Postfix(PlayerCostumeController __instance)
-    {
-        try
-        {
-            if (PlayerController.Instance?.Pca?.PlayerCostumeController != __instance)
-                return;
-
-            PlayerSyncManager.SendLocalEquipment();
-        }
-        catch (Exception ex)
-        {
-            Plugin.Log.LogError($"[PlayerCustomizationPatches] Error in SetupCostumeFromGameState_Postfix: {ex}");
-        }
-    }
-
     [HarmonyPatch(typeof(PlayerAdultGoodsController), nameof(PlayerAdultGoodsController.ChangeAdultGoods))]
     [HarmonyPostfix]
     public static void ChangeAdultGoods_Postfix(PlayerAdultGoodsController __instance)
     {
         try
         {
-            if (PlayerController.Instance?.Pca?.PlayerAdultGoodsController != __instance)
+            if (PuppetAvatarController.IsApplyingPuppetState || PlayerController.Instance?.Pca?.PlayerAdultGoodsController != __instance)
                 return;
 
             PlayerSyncManager.SendLocalEquipment();
@@ -208,7 +192,7 @@ public static class PlayerCustomizationPatches
     {
         try
         {
-            if (PlayerController.Instance?.Pca?.FutanariController != __instance)
+            if (PuppetAvatarController.IsApplyingPuppetState || PlayerController.Instance?.Pca?.FutanariController != __instance)
                 return;
 
             PlayerSyncManager.SendLocalEquipment();
@@ -225,7 +209,7 @@ public static class PlayerCustomizationPatches
     {
         try
         {
-            if (PlayerController.Instance?.Pca?.PlayerAnimationManager != __instance)
+            if (PuppetAvatarController.IsApplyingPuppetState || PlayerController.Instance?.Pca?.PlayerAnimationManager != __instance)
                 return;
 
             PlayerSyncManager.SendLocalEquipment();
@@ -242,7 +226,7 @@ public static class PlayerCustomizationPatches
     {
         try
         {
-            if (InGameManager.Instance == null)
+            if (PuppetAvatarController.IsApplyingPuppetState || InGameManager.Instance == null)
                 return;
 
             PlayerSyncManager.SendLocalEquipment();
@@ -250,6 +234,82 @@ public static class PlayerCustomizationPatches
         catch (Exception ex)
         {
             Plugin.Log.LogError($"[PlayerCustomizationPatches] Error in PartsOptionOnClickOk_Postfix: {ex}");
+        }
+    }
+
+    [HarmonyPatch(typeof(BodyPaintController), nameof(BodyPaintController.OnUseItem))]
+    [HarmonyPostfix]
+    public static void BodyPaintOnUseItem_Postfix(BodyPaintController __instance)
+    {
+        try
+        {
+            if (PuppetAvatarController.IsApplyingPuppetState || PlayerController.Instance?.Pca?.BodyPaintController != __instance)
+                return;
+
+            PlayerSyncManager.SendLocalEquipment();
+        }
+        catch (Exception ex)
+        {
+            Plugin.Log.LogError($"[PlayerCustomizationPatches] Error in BodyPaintOnUseItem_Postfix: {ex}");
+        }
+    }
+
+    [HarmonyPatch(typeof(BodyPaintController), nameof(BodyPaintController.OnUseWashItem))]
+    [HarmonyPostfix]
+    public static void BodyPaintOnUseWashItem_Postfix(BodyPaintController __instance)
+    {
+        try
+        {
+            if (PuppetAvatarController.IsApplyingPuppetState || PlayerController.Instance?.Pca?.BodyPaintController != __instance)
+                return;
+
+            PlayerSyncManager.SendLocalEquipment();
+        }
+        catch (Exception ex)
+        {
+            Plugin.Log.LogError($"[PlayerCustomizationPatches] Error in BodyPaintOnUseWashItem_Postfix: {ex}");
+        }
+    }
+
+    [HarmonyPatch(typeof(MItem.__c), nameof(MItem.__c._UseItemProcess_b__5_2))]
+    [HarmonyPostfix]
+    public static void ItemUseWashBodyPaint_Postfix()
+    {
+        try
+        {
+            if (PuppetAvatarController.IsApplyingPuppetState || InGameManager.Instance == null)
+                return;
+
+            PlayerSyncManager.SendLocalEquipment();
+        }
+        catch (Exception ex)
+        {
+            Plugin.Log.LogError($"[PlayerCustomizationPatches] Error in ItemUseWashBodyPaint_Postfix: {ex}");
+        }
+    }
+
+    [HarmonyPatch(typeof(BodyPaintController), nameof(BodyPaintController.OnUpdate))]
+    [HarmonyPrefix]
+    public static void BodyPaintOnUpdate_Prefix(BodyPaintController __instance, out BodyPaintController.State __state)
+    {
+        __state = __instance != null ? __instance.currentState : BodyPaintController.State.NoActiveNoMaterial;
+    }
+
+    [HarmonyPatch(typeof(BodyPaintController), nameof(BodyPaintController.OnUpdate))]
+    [HarmonyPostfix]
+    public static void BodyPaintOnUpdate_Postfix(BodyPaintController __instance, BodyPaintController.State __state)
+    {
+        try
+        {
+            if (PuppetAvatarController.IsApplyingPuppetState || PlayerController.Instance?.Pca?.BodyPaintController != __instance)
+                return;
+
+            if (__instance.currentState != __state)
+                PlayerSyncManager.SendLocalEquipment();
+        }
+        catch (Exception ex)
+        {
+            Plugin.Log.LogError($"[PlayerCustomizationPatches] Error in BodyPaintOnUpdate_Postfix: {ex}");
         }
     }
 }

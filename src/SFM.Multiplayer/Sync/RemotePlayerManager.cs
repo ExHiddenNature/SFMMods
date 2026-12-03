@@ -88,12 +88,32 @@ public static class RemotePlayerManager
     private static void UpdateInstanceVisibility(RemotePlayerInstance instance, NetworkPeer peer, StageType localStage)
     {
         bool visible = ShouldPeerBeVisible(peer, localStage);
+        var go = instance.GameObject;
+        bool wasActive = go != null && go.activeSelf;
+
         if (instance.Avatar.SetStageVisibility(visible))
         {
+            Plugin.Log.LogInfo(
+                $"[RemotePlayerManager] Showing puppet for '{peer.PlayerName}' ({peer.PeerId}) in {localStage} " +
+                $"(peerStage={peer.CurrentStage}, active={instance.GameObject?.activeSelf == true})");
+
             // Re-apply cached appearance when transitioning hidden -> visible so Unity Animator
             // parameters and activeInHierarchy visual adjusters stay synchronized.
-            instance.ApplyCustomization(peer.LastCustomization ?? PacketPlayerCustomization.CreateDefault(peer.PeerId));
-            instance.ApplyEquipment(peer.LastEquipment ?? PacketPlayerEquipment.CreateDefault(peer.PeerId));
+            try
+            {
+                instance.ApplyCustomization(peer.LastCustomization ?? PacketPlayerCustomization.CreateDefault(peer.PeerId));
+                instance.ApplyEquipment(peer.LastEquipment ?? PacketPlayerEquipment.CreateDefault(peer.PeerId));
+            }
+            catch (Exception ex)
+            {
+                Plugin.Log.LogError($"[RemotePlayerManager] Error re-applying appearance for '{peer.PlayerName}' ({peer.PeerId}): {ex}");
+            }
+        }
+        else if (wasActive && !visible)
+        {
+            Plugin.Log.LogInfo(
+                $"[RemotePlayerManager] Hiding puppet for '{peer.PlayerName}' ({peer.PeerId}) " +
+                $"(localStage={localStage}, peerStage={peer.CurrentStage})");
         }
     }
 
@@ -104,8 +124,17 @@ public static class RemotePlayerManager
 
         foreach (var peer in NetworkManager.Peers.Values)
         {
-            if (!peer.IsLocal && !_instances.ContainsKey(peer.PeerId))
+            if (peer.IsLocal || _instances.ContainsKey(peer.PeerId))
+                continue;
+
+            try
+            {
                 SpawnRemotePlayer(peer);
+            }
+            catch (Exception ex)
+            {
+                Plugin.Log.LogError($"[RemotePlayerManager] Unexpected error spawning puppet for peer {peer.PeerId}: {ex}");
+            }
         }
     }
 
@@ -169,10 +198,17 @@ public static class RemotePlayerManager
         var localStage = NetworkManager.LocalStage;
         foreach (var (peerId, instance) in _instances)
         {
-            if (NetworkManager.Peers.TryGetValue(peerId, out var peer))
-                UpdateInstanceVisibility(instance, peer, localStage);
-            else
-                instance.Avatar.SetStageVisibility(false);
+            try
+            {
+                if (NetworkManager.Peers.TryGetValue(peerId, out var peer))
+                    UpdateInstanceVisibility(instance, peer, localStage);
+                else
+                    instance.Avatar.SetStageVisibility(false);
+            }
+            catch (Exception ex)
+            {
+                Plugin.Log.LogError($"[RemotePlayerManager] Error refreshing visibility for peer {peerId}: {ex}");
+            }
         }
     }
 

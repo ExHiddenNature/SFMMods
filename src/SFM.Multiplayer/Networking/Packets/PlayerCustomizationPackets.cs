@@ -4,6 +4,7 @@ using ExposureUnnoticed2.Master.AdultGoods;
 using ExposureUnnoticed2.Master.Clothes;
 using ExposureUnnoticed2.Master.Hair;
 using ExposureUnnoticed2.Object3D.Player.Scripts;
+using ExposureUnnoticed2.Object3D.Player.Scripts.Other;
 using SFM.Multiplayer.Attributes;
 
 namespace SFM.Multiplayer.Networking.Serialization.Packets;
@@ -396,6 +397,12 @@ public class PacketPlayerEquipment : BasePacket, IPlayerPacket
     public MAdultGoodsType AttachedHandcuffType;
     public bool IsActiveFutanari;
 
+    // Consumable Bodypaint / Bodypaint Infinite
+    public float BodyPaintRemainTime;
+    public BodyPaintController.State BodyPaintState;
+    public float BodyPaintAlpha;
+    public bool IsBodyPaintReusable;
+
     public List<int> ActiveCosplayParts = new();
     public List<CosplayOptionEntry> CosplayOptions = new();
 
@@ -412,6 +419,10 @@ public class PacketPlayerEquipment : BasePacket, IPlayerPacket
             IsAttachHandcuffs = false,
             AttachedHandcuffType = 0,
             IsActiveFutanari = false,
+            BodyPaintRemainTime = 0f,
+            BodyPaintState = BodyPaintController.State.NoActiveNoMaterial,
+            BodyPaintAlpha = -1f,
+            IsBodyPaintReusable = false,
             ActiveCosplayParts = new List<int>(),
             CosplayOptions = new List<CosplayOptionEntry>()
         };
@@ -429,6 +440,11 @@ public class PacketPlayerEquipment : BasePacket, IPlayerPacket
         writer.Write(IsAttachHandcuffs);
         writer.Write((int)AttachedHandcuffType);
         writer.Write(IsActiveFutanari);
+
+        writer.Write(BodyPaintRemainTime);
+        writer.Write((byte)BodyPaintState);
+        writer.Write(BodyPaintAlpha);
+        writer.Write(IsBodyPaintReusable);
 
         writer.WriteIntList(ActiveCosplayParts);
 
@@ -463,6 +479,11 @@ public class PacketPlayerEquipment : BasePacket, IPlayerPacket
             IsAttachHandcuffs = reader.ReadBoolean(),
             AttachedHandcuffType = (MAdultGoodsType)reader.ReadInt32(),
             IsActiveFutanari = reader.ReadBoolean(),
+
+            BodyPaintRemainTime = reader.ReadSingle(),
+            BodyPaintState = (BodyPaintController.State)reader.ReadByte(),
+            BodyPaintAlpha = reader.ReadSingle(),
+            IsBodyPaintReusable = reader.ReadBoolean(),
 
             ActiveCosplayParts = reader.ReadIntList(),
         };

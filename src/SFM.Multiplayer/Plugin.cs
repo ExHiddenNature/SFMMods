@@ -108,6 +108,7 @@ public class Plugin : BasePlugin
 
 		MainThreadDispatcher.Update();
 		NetworkManager.Update();
+		PlayerSyncManager.Update();
 		RemotePlayerManager.Update();
 		NpcSyncManager.Update();
 	}

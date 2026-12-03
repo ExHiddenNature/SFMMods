@@ -47,6 +47,11 @@ public class PuppetAvatarController : MonoBehaviour
     private bool _hasSyncedCensorOptions;
     private bool _lastIsBlackCensor;
     private int _lastBlackCensorSize100;
+    private BodyPaintController.State _bodyPaintState = BodyPaintController.State.NoActiveNoMaterial;
+    private float _currentBodyPaintAlpha = -1f;
+    private float _targetBodyPaintAlpha = -1f;
+    private float _lastBodyPaintRemainTime;
+    private bool _isBodyPaintReusable;
     private readonly HashSet<string> _loggedVisualErrors = new();
 
     public bool IsAlive => this != null && !_isDestroyed;
@@ -189,6 +194,15 @@ public class PuppetAvatarController : MonoBehaviour
                                    Pca.PlayerAvatarObjectReferencer.FutanariRoot.localScale.sqrMagnitude > 0.0001f;
                 if ((_isActiveFutanari || hasFutaRoot) && Pca.PlayerState?.CurrentAction != null)
                     Pca.FutanariController?.OnUpdate();
+
+                if (_bodyPaintState != BodyPaintController.State.NoActiveNoMaterial ||
+                    Pca.PlayerBodyMaterialController?.ClothesPaintMaterial != null)
+                {
+                    _currentBodyPaintAlpha = Mathf.Abs(_targetBodyPaintAlpha - _currentBodyPaintAlpha) < 0.001f
+                        ? _targetBodyPaintAlpha
+                        : Mathf.Lerp(_currentBodyPaintAlpha, _targetBodyPaintAlpha, Mathf.Clamp01(Time.unscaledDeltaTime * 15f));
+                    ApplyBodyPaintTransparency(_currentBodyPaintAlpha);
+                }
             }
             catch (Exception ex)
             {
@@ -297,6 +311,8 @@ public class PuppetAvatarController : MonoBehaviour
                     coatMesh.SetBlendShapeWeight(i, packet.CoatBlendShapes[i]);
             }
         }
+
+        UpdateBodyPaintFromContinuous(packet);
     }
 
     public void ApplyAction(PacketPlayerAnimationAction packet)
@@ -480,7 +496,12 @@ public class PuppetAvatarController : MonoBehaviour
                 targetAdjuster.OnChangeBody(null);
                 targetAdjuster.OnLateUpdate();
                 Pca.PlayerFaceController?.OnChangeBody(null);
+                if (_puppetStateData != null && _bodyPaintState != BodyPaintController.State.NoActiveNoMaterial && _lastBodyPaintRemainTime <= 0f)
+                    _puppetStateData.PlayerRemainBodyPaintTime = 0.001f;
                 Pca.PlayerBodyMaterialController?.OnChangeBody(null);
+                if (_puppetStateData != null)
+                    _puppetStateData.PlayerRemainBodyPaintTime = _lastBodyPaintRemainTime;
+                ApplyBodyPaintTransparency(_currentBodyPaintAlpha);
                 Pca.PlayerAvatarObjectReferencer?.InmouController?.Apply();
                 Pca.FutanariController?._OnChangeBody_b__41_0();
                 Pca.FutanariController?.SetupCosplayOption();
@@ -504,6 +525,18 @@ public class PuppetAvatarController : MonoBehaviour
         stateData.AttachedHandcuffType = packet.AttachedHandcuffType;
         stateData.IsActiveFutanari = packet.IsActiveFutanari;
         _isActiveFutanari = packet.IsActiveFutanari;
+
+        _bodyPaintState = packet.BodyPaintState;
+        _lastBodyPaintRemainTime = packet.BodyPaintRemainTime;
+        _isBodyPaintReusable = packet.IsBodyPaintReusable;
+        _targetBodyPaintAlpha = packet.BodyPaintAlpha;
+        _currentBodyPaintAlpha = packet.BodyPaintAlpha;
+
+        bool paintHasMaterial = packet.BodyPaintState != BodyPaintController.State.NoActiveNoMaterial;
+        stateData.PlayerRemainBodyPaintTime = paintHasMaterial && packet.BodyPaintRemainTime <= 0f
+            ? 0.001f
+            : packet.BodyPaintRemainTime;
+        stateData.IsActiveBodyPaintReusable = packet.IsBodyPaintReusable;
 
         foreach (CostumeType ct in Enum.GetValues(typeof(CostumeType)))
         {
@@ -621,13 +654,7 @@ public class PuppetAvatarController : MonoBehaviour
                 if (Pca.PlayerAvatarObjectReferencer?.CosplayControllers != null)
                 {
                     var controllers = Pca.PlayerAvatarObjectReferencer.CosplayControllers;
-                    for (int c = 0; c < controllers.Length; c++)
-                    {
-                        var ctrl = controllers[c];
-                        if (ctrl == null) continue;
-                        for (int ch = 0; ch < ctrl.transform.childCount; ch++)
-                            ctrl.transform.GetChild(ch).gameObject.SetActive(false);
-                    }
+                    DeactivateAllCosplayParts(Pca.PlayerAvatarObjectReferencer);
 
                     if (packet.ActiveCosplayParts != null)
                     {
@@ -668,6 +695,9 @@ public class PuppetAvatarController : MonoBehaviour
 
                 Pca.PlayerBodyMaterialController?.SetupBodyPaintFromGameState();
                 Pca.PlayerBodyMaterialController?.ApplyFromGameState();
+                stateData.PlayerRemainBodyPaintTime = packet.BodyPaintRemainTime;
+                SyncPuppetBodyPaintController(_bodyPaintState, _currentBodyPaintAlpha);
+                ApplyBodyPaintTransparency(_currentBodyPaintAlpha);
                 Pca.PlayerBodyCustomizeAdjuster?.OnChangeCostumeCosplayEvent(null);
 
                 if (Pca.FutanariController != null)
@@ -684,6 +714,37 @@ public class PuppetAvatarController : MonoBehaviour
                 RefreshVisualLayers();
             });
         });
+    }
+
+    internal static void DeactivateAllCosplayParts(PlayerAvatarObjectReferencer? referencer)
+    {
+        var controllers = referencer?.CosplayControllers;
+        if (controllers == null)
+            return;
+
+        for (int c = 0; c < controllers.Length; c++)
+        {
+            var ctrl = controllers[c];
+            if (ctrl == null)
+                continue;
+
+            var parts = ctrl.parts;
+            if (parts != null)
+            {
+                for (int p = 0; p < parts.Length; p++)
+                {
+                    if (parts[p] != null)
+                    {
+                        ctrl.SetActiveParts(p, false);
+                        if (parts[p].activeSelf)
+                            parts[p].SetActive(false);
+                    }
+                }
+            }
+
+            for (int ch = 0; ch < ctrl.transform.childCount; ch++)
+                ctrl.transform.GetChild(ch).gameObject.SetActive(false);
+        }
     }
 
     private void WithPuppetContext(Action action)
@@ -925,5 +986,79 @@ public class PuppetAvatarController : MonoBehaviour
 
         _loggedLateUpdateError = true;
         Plugin.Log.LogWarning($"[PuppetAvatar] Suppressing frame update exception on '{name}': {ex.Message}");
+    }
+
+    private void UpdateBodyPaintFromContinuous(PacketPlayerAnimationContinuous packet)
+    {
+        if (Pca == null || _puppetStateData == null)
+            return;
+
+        _lastBodyPaintRemainTime = packet.BodyPaintRemainTime;
+        _isBodyPaintReusable = packet.IsBodyPaintReusable;
+        _puppetStateData.PlayerRemainBodyPaintTime = packet.BodyPaintRemainTime;
+        _puppetStateData.IsActiveBodyPaintReusable = packet.IsBodyPaintReusable;
+
+        bool shouldHaveMaterial = packet.BodyPaintState != BodyPaintController.State.NoActiveNoMaterial;
+        bool hasMaterial = Pca.PlayerBodyMaterialController?.ClothesPaintMaterial != null;
+
+        if (packet.BodyPaintAlpha > _currentBodyPaintAlpha + 0.25f ||
+            (_bodyPaintState == BodyPaintController.State.NoActiveNoMaterial && shouldHaveMaterial))
+        {
+            _currentBodyPaintAlpha = packet.BodyPaintAlpha;
+        }
+
+        _targetBodyPaintAlpha = packet.BodyPaintAlpha;
+        _bodyPaintState = packet.BodyPaintState;
+
+        if (shouldHaveMaterial != hasMaterial && Pca.PlayerBodyMaterialController != null)
+        {
+            WithPuppetContext(() =>
+            {
+                PuppetStripper.ExecuteWithEventIsolation(() =>
+                {
+                    _puppetStateData.PlayerRemainBodyPaintTime = shouldHaveMaterial
+                        ? Mathf.Max(0.001f, _lastBodyPaintRemainTime)
+                        : 0f;
+                    Pca.PlayerBodyMaterialController.SetupBodyPaintFromGameState();
+                    _puppetStateData.PlayerRemainBodyPaintTime = _lastBodyPaintRemainTime;
+                    ApplyBodyPaintTransparency(_currentBodyPaintAlpha);
+                });
+            });
+        }
+
+        SyncPuppetBodyPaintController(_bodyPaintState, _currentBodyPaintAlpha);
+    }
+
+    private void SyncPuppetBodyPaintController(BodyPaintController.State state, float alpha)
+    {
+        var ctrl = Pca?.BodyPaintController;
+        if (ctrl == null)
+            return;
+
+        ctrl.currentState = state;
+        if (ctrl.alpha != null)
+            ctrl.alpha.Current = alpha;
+    }
+
+    private void ApplyBodyPaintTransparency(float alpha)
+    {
+        if (_bodyPaintState == BodyPaintController.State.NoActiveNoMaterial)
+            return;
+
+        var bodyMat = Pca?.PlayerBodyMaterialController?.ClothesPaintMaterial;
+        if (bodyMat != null)
+            bodyMat.SetFloat(BodyPaintController.TweakTransparency, alpha);
+
+        var futa = Pca?.FutanariController;
+        if (futa != null)
+        {
+            var saoMat = futa.SaoClothesPaintMaterial;
+            if (saoMat != null)
+                saoMat.SetFloat(BodyPaintController.TweakTransparency, alpha);
+
+            var tamaMat = futa.TamaClothesPaintMaterial;
+            if (tamaMat != null)
+                tamaMat.SetFloat(BodyPaintController.TweakTransparency, alpha);
+        }
     }
 }

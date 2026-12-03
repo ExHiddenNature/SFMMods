@@ -91,11 +91,19 @@ public static class PlacedObjectPatches
             StageOwnershipManager.ApplyPendingWorldTimeIfAny();
             StagePlopRegistry.RebuildForCurrentStage();
             StageOwnershipManager.OnLocalStageReady(NetworkManager.LocalStage);
+        }
+        catch (Exception ex)
+        {
+            Plugin.Log.LogError($"[PlacedObjectPatches] Error in StageController_StartInit_Postfix (ownership/plops): {ex}");
+        }
+
+        try
+        {
             NetworkManager.NotifyLocalStageChanged(NetworkManager.LocalStage);
         }
         catch (Exception ex)
         {
-            Plugin.Log.LogError($"[PlacedObjectPatches] Error in StageController_StartInit_Postfix (ownership/sync): {ex}");
+            Plugin.Log.LogError($"[PlacedObjectPatches] Error in StageController_StartInit_Postfix (NotifyLocalStageChanged): {ex}");
         }
 
         try
@@ -119,8 +127,9 @@ public static class PlacedObjectPatches
             if (current != null && current != __instance)
                 return;
 
-            // Clear local stage state before broadcasting stage exit so Host promotions
-            // on the departing stage do not demote NPCs about to be destroyed.
+            // Flush any debounced body edits and clear local stage state before broadcasting stage exit
+            // so Host promotions on the departing stage do not demote NPCs about to be destroyed.
+            PlayerSyncManager.FlushPendingCustomization();
             RemotePlayerManager.OnStageUnloading();
             PlacedObjectSyncManager.ClearVisuals();
             DummyPlayerManager.ClearSceneDummies();

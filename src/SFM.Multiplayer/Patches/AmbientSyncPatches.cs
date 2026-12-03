@@ -168,10 +168,29 @@ public static class AmbientSyncPatches
     public static bool PinponNpcManager_Spawn_Prefix()
     {
         if (!StageOwnershipManager.ShouldSuppressLocalSimulation)
+        {
+            if (NetworkManager.IsConnected)
+                NpcSyncManager.BeginDeferredFixedSpawn();
             return true;
+        }
 
         NpcSyncManager.SuppressedInitialStageSpawn = true;
         return false;
+    }
+
+    [HarmonyPatch(typeof(PinponNpcManager), nameof(PinponNpcManager.Spawn))]
+    [HarmonyPostfix]
+    public static void PinponNpcManager_Spawn_Postfix()
+    {
+        if (NetworkManager.IsConnected && StageOwnershipManager.IsLocalStageOwner)
+            NpcSyncManager.FlushDeferredFixedSitSpawns();
+    }
+
+    public struct PinponDoorUpdateSnapshot
+    {
+        public PinponDoorController.State State;
+        public bool IsActive;
+        public bool IsNoOne;
     }
 
     [HarmonyPatch(typeof(PinponDoorController), nameof(PinponDoorController.SpawnNpc))]
@@ -186,7 +205,111 @@ public static class AmbientSyncPatches
     public static void PinponDoorController_SpawnNpc_Postfix(PinponDoorController __instance)
     {
         if (NetworkManager.IsConnected && StageOwnershipManager.IsLocalStageOwner && __instance != null)
+        {
+            if (__instance.npc != null)
+                AmbientSyncManager.KeepPinponNpcPlaced(__instance, __instance.npc, snapRotation: true);
             AmbientSyncManager.BroadcastPinponDoorState(__instance, __instance.currentState);
+        }
+    }
+
+    [HarmonyPatch(typeof(PinponDoorController), nameof(PinponDoorController._Awake_b__24_0))]
+    [HarmonyPrefix]
+    public static void PinponDoorController_Interact_Prefix(PinponDoorController __instance, out bool __state)
+    {
+        __state = __instance != null && __instance.isJustInteract;
+    }
+
+    [HarmonyPatch(typeof(PinponDoorController), nameof(PinponDoorController._Awake_b__24_0))]
+    [HarmonyPostfix]
+    public static void PinponDoorController_Interact_Postfix(PinponDoorController __instance, bool __state)
+    {
+        if (__instance == null || !NetworkManager.IsConnected || !StageOwnershipManager.ShouldSuppressLocalSimulation)
+            return;
+
+        if (!__state && __instance.isJustInteract)
+        {
+            __instance.isJustInteract = false;
+            AmbientSyncManager.BroadcastPinponDoorRing(__instance);
+        }
+    }
+
+    [HarmonyPatch(typeof(PinponDoorController), nameof(PinponDoorController.SetNoOnePinpon))]
+    [HarmonyPrefix]
+    public static bool PinponDoorController_SetNoOnePinpon_Prefix()
+    {
+        return !StageOwnershipManager.ShouldSuppressLocalSimulation;
+    }
+
+    [HarmonyPatch(typeof(PinponDoorController), nameof(PinponDoorController.SetNoOnePinpon))]
+    [HarmonyPostfix]
+    public static void PinponDoorController_SetNoOnePinpon_Postfix(PinponDoorController __instance)
+    {
+        if (NetworkManager.IsConnected && StageOwnershipManager.IsLocalStageOwner && __instance != null)
+            AmbientSyncManager.BroadcastPinponDoorState(__instance, __instance.currentState);
+    }
+
+    [HarmonyPatch(typeof(PinponDoorController), nameof(PinponDoorController.Update))]
+    [HarmonyPrefix]
+    public static bool PinponDoorController_Update_Prefix(PinponDoorController __instance, out PinponDoorUpdateSnapshot __state)
+    {
+        if (__instance != null)
+        {
+            __state = new PinponDoorUpdateSnapshot
+            {
+                State = __instance.currentState,
+                IsActive = __instance.isActive,
+                IsNoOne = __instance.isNoOne,
+            };
+
+            if (!StageOwnershipManager.ShouldSuppressLocalSimulation && NetworkManager.IsConnected)
+            {
+                if (__instance.currentState == PinponDoorController.State.OpenDoor
+                    && __instance.npc != null
+                    && __instance.npc.IsAlive
+                    && __instance.npc.Nca?.StateModel?.CurrentState == NpcStateModel.State.FoundStranger)
+                {
+                    __instance.isMaxStrangeness = true;
+                }
+                else if (__instance.currentState == PinponDoorController.State.Wait
+                    && __instance.waitRemainTime <= Time.deltaTime + 0.05f)
+                {
+                    AmbientSyncManager.OnPinponDoorBeforeOpen(__instance);
+                }
+            }
+        }
+        else
+        {
+            __state = default;
+        }
+
+        return !StageOwnershipManager.ShouldSuppressLocalSimulation;
+    }
+
+    [HarmonyPatch(typeof(PinponDoorController), nameof(PinponDoorController.Update))]
+    [HarmonyPostfix]
+    public static void PinponDoorController_Update_Postfix(PinponDoorController __instance, PinponDoorUpdateSnapshot __state)
+    {
+        if (__instance == null || !NetworkManager.IsConnected || !StageOwnershipManager.IsLocalStageOwner)
+            return;
+
+        if (__state.State == PinponDoorController.State.Wait
+            && __instance.currentState == PinponDoorController.State.OpenDoor)
+        {
+            AmbientSyncManager.OnPinponDoorOpened(__instance);
+        }
+
+        if (__state.State != PinponDoorController.State.NoActive
+            && __instance.currentState == PinponDoorController.State.NoActive)
+        {
+            AmbientSyncManager.OnPinponDoorClosedToNoActive(__instance);
+        }
+
+        if (__instance.currentState != __state.State
+            || __instance.isActive != __state.IsActive
+            || __instance.isNoOne != __state.IsNoOne)
+        {
+            AmbientSyncManager.BroadcastPinponDoorState(__instance, __instance.currentState);
+        }
     }
 
     // -------------------------------------------------------------------------
