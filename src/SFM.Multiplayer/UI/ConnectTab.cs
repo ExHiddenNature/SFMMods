@@ -6,6 +6,7 @@ using ExposureUnnoticed2.Scripts.InGame;
 using SFM.Multiplayer.Core;
 using SFM.Multiplayer.Networking;
 using SFM.Multiplayer.Sync;
+using Steamworks;
 using UnityEngine;
 using UnityEngine.UI;
 using UniverseLib.UI;
@@ -19,11 +20,11 @@ public class ConnectTab
 	public GameObject Root { get; }
 
 #if DEBUG
-	private string _playerNameInput = $"Manaka {DateTimeOffset.UtcNow.ToUnixTimeSeconds() % 100}";
+	private string _playerNameInput;
 	private string _targetInput = "localhost:7777";
 	private bool _useSteam = false;
 #else
-	private string _playerNameInput = "Manaka";
+	private string _playerNameInput;
 	private string _targetInput = "";
 	private bool _useSteam = true;
 #endif
@@ -32,8 +33,11 @@ public class ConnectTab
 	private bool IsInGame => PlayerController.Instance != null && InGameManager.Instance?.CurrentStageController != null;
 
 	// UI References
+	private GameObject _nameRow = null!;
 	private InputFieldRef _nameInput = null!;
 	private GameObject _inGameWarningBox = null!;
+	private GameObject _inviteWarningBox = null!;
+	private Text _inviteWarningLabel = null!;
 
 	// Transport Mode
 	private ButtonRef _steamModeBtn = null!;
@@ -46,7 +50,8 @@ public class ConnectTab
 	private ButtonRef _hostSteamBtn = null!;
 	private InputFieldRef _portInputField = null!;
 	private ButtonRef _hostDirectBtn = null!;
-	private Text _targetTypeLabel = null!;
+	private GameObject _steamJoinInfoBox = null!;
+	private GameObject _directJoinContainer = null!;
 	private InputFieldRef _targetInputField = null!;
 	private ButtonRef _joinBtn = null!;
 
@@ -59,23 +64,44 @@ public class ConnectTab
 	private GameObject _peersListContent = null!;
 	private ButtonRef _disconnectBtn = null!;
 
+	// Shared Invite Controls
+	private ButtonRef _inviteFriendBtn = null!;
+	private SteamFriendsView _steamFriendsView = null!;
+	private bool _isShowingFriends;
+	private string? _pendingInviteWarning;
+
 	private float _updateTimer;
 	private bool? _lastInGame;
 	private string _lastPeersSummary = "";
 
 	public ConnectTab(GameObject parent)
 	{
+		if (SteamworksTransport.IsSteamAvailable && !string.IsNullOrWhiteSpace(SteamClient.Name))
+		{
+			_playerNameInput = SteamClient.Name;
+			NetworkManager.SetName(_playerNameInput);
+		}
+		else
+		{
+#if DEBUG
+			_playerNameInput = $"Manaka {DateTimeOffset.UtcNow.ToUnixTimeSeconds() % 100}";
+			NetworkManager.SetName(_playerNameInput);
+#else
+			_playerNameInput = "Manaka";
+#endif
+		}
+
 		Root = UIFactory.CreateVerticalGroup(parent, "ConnectTab", true, true, true, true, 8, new Vector4(10, 10, 10, 10), UIHelpers.PanelBgColor);
 		UIFactory.SetLayoutElement(Root, flexibleWidth: 9999, flexibleHeight: 9999);
 
 		// Shared Header: Player Name
-		var nameRow = UIFactory.CreateHorizontalGroup(Root, "NameRow", false, false, true, true, 8, new Vector4(8, 4, 8, 4), UIHelpers.HeaderBgColor);
-		UIFactory.SetLayoutElement(nameRow, minHeight: 34, flexibleWidth: 9999);
+		_nameRow = UIFactory.CreateHorizontalGroup(Root, "NameRow", false, false, true, true, 8, new Vector4(8, 4, 8, 4), UIHelpers.HeaderBgColor);
+		UIFactory.SetLayoutElement(_nameRow, minHeight: 34, flexibleWidth: 9999);
 
-		var nameLabel = UIFactory.CreateLabel(nameRow, "NameLabel", "<b>Name:</b>", TextAnchor.MiddleLeft, Color.white, true, 13);
+		var nameLabel = UIFactory.CreateLabel(_nameRow, "NameLabel", "<b>Name:</b>", TextAnchor.MiddleLeft, Color.white, true, 13);
 		UIFactory.SetLayoutElement(nameLabel.gameObject, minWidth: 50, flexibleWidth: 0);
 
-		_nameInput = UIFactory.CreateInputField(nameRow, "PlayerNameInput", "Player Name");
+		_nameInput = UIFactory.CreateInputField(_nameRow, "PlayerNameInput", "Player Name");
 		UIFactory.SetLayoutElement(_nameInput.Component.gameObject, minWidth: 160, minHeight: 28, flexibleWidth: 1);
 		_nameInput.Text = _playerNameInput;
 		_nameInput.OnValueChanged += (val) =>
@@ -100,11 +126,43 @@ public class ConnectTab
 			TextAnchor.MiddleCenter, Color.white, true, 12);
 		UIFactory.SetLayoutElement(warnLabel.gameObject, flexibleWidth: 9999, flexibleHeight: 9999);
 
+		// Invite Rejected (Main Menu) Warning Banner
+		_inviteWarningBox = UIFactory.CreateHorizontalGroup(Root, "InviteWarningBox", false, false, true, true, 6, new Vector4(8, 6, 8, 6), new Color(0.38f, 0.16f, 0.14f, 0.95f), TextAnchor.MiddleLeft);
+		UIFactory.SetLayoutElement(_inviteWarningBox, minHeight: 38, preferredHeight: 42, flexibleWidth: 9999, flexibleHeight: 0);
+
+		_inviteWarningLabel = UIFactory.CreateLabel(_inviteWarningBox, "InviteWarnLabel", "", TextAnchor.MiddleLeft, Color.white, true, 11);
+		_inviteWarningLabel.horizontalOverflow = HorizontalWrapMode.Wrap;
+		UIFactory.SetLayoutElement(_inviteWarningLabel.gameObject, flexibleWidth: 1, flexibleHeight: 0);
+
+		var dismissInviteBtn = UIFactory.CreateButton(_inviteWarningBox, "DismissInviteWarnBtn", "Dismiss", UIHelpers.ButtonNormalColor);
+		UIFactory.SetLayoutElement(dismissInviteBtn.Component.gameObject, minWidth: 64, minHeight: 24, flexibleWidth: 0);
+		dismissInviteBtn.ButtonText.fontSize = 11;
+		dismissInviteBtn.OnClick += () =>
+		{
+			_pendingInviteWarning = null;
+			Refresh();
+		};
+		_inviteWarningBox.SetActive(false);
+
 		// Disconnected View
 		ConstructDisconnectedView();
 
 		// Connected View
 		ConstructConnectedView();
+
+		// Shared Invite Friend Button
+		_inviteFriendBtn = UIFactory.CreateButton(Root, "InviteFriendBtn", "Invite friend", UIHelpers.ButtonHighlightColor);
+		UIFactory.SetLayoutElement(_inviteFriendBtn.Component.gameObject, minHeight: 32, flexibleWidth: 9999);
+		_inviteFriendBtn.OnClick += OpenFriendsView;
+
+		// Inline Friends List Sub-View
+		_steamFriendsView = new SteamFriendsView(Root, CloseFriendsView);
+
+		SteamworksTransport.OnInviteIgnoredNotInGame += senderName =>
+		{
+			_pendingInviteWarning = $"<color=#FCA5A5>Ignored Steam invite from <b>{senderName}</b>: load a game save first, then ask for a new invite.</color>";
+			Refresh();
+		};
 
 		// Apply initial state
 		SetTransportMode(_useSteam);
@@ -163,18 +221,27 @@ public class ConnectTab
 		var joinHeader = UIFactory.CreateLabel(_disconnectedView, "JoinHeader", "<b>Join Game:</b>", TextAnchor.MiddleLeft, Color.white, true, 13);
 		UIFactory.SetLayoutElement(joinHeader.gameObject, minHeight: 20, flexibleWidth: 9999);
 
-		var joinRow = UIFactory.CreateHorizontalGroup(_disconnectedView, "JoinRow", false, false, true, true, 6, new Vector4(0, 0, 0, 0), Color.clear);
+		_steamJoinInfoBox = UIFactory.CreateVerticalGroup(_disconnectedView, "SteamJoinInfoBox", true, true, true, true, 4, new Vector4(8, 8, 8, 8), UIHelpers.HeaderBgColor);
+		UIFactory.SetLayoutElement(_steamJoinInfoBox, minHeight: 38, flexibleWidth: 9999);
+
+		var steamJoinLabel = UIFactory.CreateLabel(_steamJoinInfoBox, "SteamJoinInfoLabel", "Ask the host to invite you!", TextAnchor.MiddleCenter, UIHelpers.AccentCyan, true, 13);
+		UIFactory.SetLayoutElement(steamJoinLabel.gameObject, flexibleWidth: 9999, flexibleHeight: 9999);
+
+		_directJoinContainer = UIFactory.CreateVerticalGroup(_disconnectedView, "DirectJoinContainer", true, true, true, true, 6, new Vector4(0, 0, 0, 0), Color.clear);
+		UIFactory.SetLayoutElement(_directJoinContainer, flexibleWidth: 9999);
+
+		var joinRow = UIFactory.CreateHorizontalGroup(_directJoinContainer, "JoinRow", false, false, true, true, 6, new Vector4(0, 0, 0, 0), Color.clear);
 		UIFactory.SetLayoutElement(joinRow, minHeight: 32, flexibleWidth: 9999);
 
-		_targetTypeLabel = UIFactory.CreateLabel(joinRow, "TargetLabel", _useSteam ? "SteamID:" : "IP:Port:", TextAnchor.MiddleLeft, Color.white, true, 12);
-		UIFactory.SetLayoutElement(_targetTypeLabel.gameObject, minWidth: 65, flexibleWidth: 0);
+		var targetTypeLabel = UIFactory.CreateLabel(joinRow, "TargetLabel", "IP:Port:", TextAnchor.MiddleLeft, Color.white, true, 12);
+		UIFactory.SetLayoutElement(targetTypeLabel.gameObject, minWidth: 65, flexibleWidth: 0);
 
-		_targetInputField = UIFactory.CreateInputField(joinRow, "TargetInput", _useSteam ? "Enter SteamID..." : "localhost:7777");
+		_targetInputField = UIFactory.CreateInputField(joinRow, "TargetInput", "localhost:7777");
 		UIFactory.SetLayoutElement(_targetInputField.Component.gameObject, minHeight: 28, flexibleWidth: 1);
 		_targetInputField.Text = _targetInput;
 		_targetInputField.OnValueChanged += (val) => _targetInput = val ?? "";
 
-		_joinBtn = UIFactory.CreateButton(_disconnectedView, "JoinBtn", "Connect to Host", UIHelpers.ButtonHighlightColor);
+		_joinBtn = UIFactory.CreateButton(_directJoinContainer, "JoinBtn", "Connect to Host", UIHelpers.ButtonHighlightColor);
 		UIFactory.SetLayoutElement(_joinBtn.Component.gameObject, minHeight: 32, flexibleWidth: 9999);
 		_joinBtn.OnClick += OnJoinClicked;
 	}
@@ -217,8 +284,32 @@ public class ConnectTab
 		_steamHostRow.SetActive(_useSteam);
 		_directIpHostRow.SetActive(!_useSteam);
 
-		_targetTypeLabel.text = _useSteam ? "SteamID:" : "IP:Port:";
-		_targetInputField.PlaceholderText.text = _useSteam ? "Enter SteamID..." : "localhost:7777";
+		_steamJoinInfoBox.SetActive(_useSteam);
+		_directJoinContainer.SetActive(!_useSteam);
+	}
+
+	private void OpenFriendsView()
+	{
+		if (!SteamFriendsView.CanInvite())
+			return;
+
+		_isShowingFriends = true;
+		_nameRow.SetActive(false);
+		_inGameWarningBox.SetActive(false);
+		_inviteWarningBox.SetActive(false);
+		_disconnectedView.SetActive(false);
+		_connectedView.SetActive(false);
+		_inviteFriendBtn.Component.gameObject.SetActive(false);
+		_steamFriendsView.Open();
+	}
+
+	private void CloseFriendsView()
+	{
+		_isShowingFriends = false;
+		_steamFriendsView.Close();
+		_nameRow.SetActive(true);
+		_inviteFriendBtn.Component.gameObject.SetActive(true);
+		Refresh();
 	}
 
 	private void OnHostSteamClicked()
@@ -315,6 +406,9 @@ public class ConnectTab
 
 	public void Update()
 	{
+		if (_isShowingFriends)
+			_steamFriendsView.Update();
+
 		_updateTimer += Time.unscaledDeltaTime;
 		if (_updateTimer < 0.25f)
 			return;
@@ -326,8 +420,8 @@ public class ConnectTab
 	public void Refresh()
 	{
 		bool inGame = IsInGame;
-		if (_inGameWarningBox.activeSelf == inGame)
-			_inGameWarningBox.SetActive(!inGame);
+		if (inGame)
+			_pendingInviteWarning = null;
 
 		if (_lastInGame != inGame)
 		{
@@ -340,10 +434,24 @@ public class ConnectTab
 			_joinBtn.Component.interactable = inGame;
 		}
 
+		if (_isShowingFriends)
+			return;
+
+		if (_inGameWarningBox.activeSelf == inGame)
+			_inGameWarningBox.SetActive(!inGame);
+
+		bool showInviteWarning = !string.IsNullOrEmpty(_pendingInviteWarning);
+		if (showInviteWarning)
+			_inviteWarningLabel.text = _pendingInviteWarning!;
+		if (_inviteWarningBox.activeSelf != showInviteWarning)
+			_inviteWarningBox.SetActive(showInviteWarning);
+
 		if (_disconnectedView.activeSelf == NetworkManager.IsConnected)
 			_disconnectedView.SetActive(!NetworkManager.IsConnected);
 		if (_connectedView.activeSelf != NetworkManager.IsConnected)
 			_connectedView.SetActive(NetworkManager.IsConnected);
+
+		_inviteFriendBtn.Component.interactable = SteamFriendsView.CanInvite();
 
 		if (NetworkManager.IsConnected)
 			UpdateConnectedView();

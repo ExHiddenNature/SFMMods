@@ -1,3 +1,6 @@
+using ExposureUnnoticed2.Object3D.Player.Scripts;
+using ExposureUnnoticed2.Scripts.InGame;
+using SFM.Multiplayer.Core;
 using Steamworks;
 using Steamworks.Data;
 using System;
@@ -10,8 +13,17 @@ namespace SFM.Multiplayer.Networking;
 public class SteamworksTransport : INetworkTransport
 {
     public const uint AppId = 480; // SpaceWar developer test app
+    public const string RichPresenceTypeKey = "type";
+    public const string RichPresenceTypeValue = "sfm";
+    public const string ConnectPrefix = "+sfmconnect ";
+
     private static bool _steamInitialized;
     private static bool _debugOutputHooked;
+    private static bool _richPresenceHooked;
+
+    public static bool IsSteamAvailable => _steamInitialized && SteamClient.IsValid;
+
+    public static event Action<string>? OnInviteIgnoredNotInGame;
 
     // Facepunch.Steamworks 2.3.3 bug: ConnectionInfo.Identity returns `this.address` (IPAddress -> SteamId=0)
     // instead of `this.identity`. Read the underlying internal `identity` field directly via reflection.
@@ -49,6 +61,12 @@ public class SteamworksTransport : INetworkTransport
             }
 
             HookDebugOutput();
+            HookRichPresence();
+            SteamFriends.SetRichPresence(RichPresenceTypeKey, RichPresenceTypeValue);
+
+            if (!string.IsNullOrWhiteSpace(SteamClient.Name))
+                NetworkManager.SetName(SteamClient.Name);
+
             SteamNetworkingUtils.InitRelayNetworkAccess();
             Plugin.Log.LogInfo($"[Steamworks] Steam Initialized (User={SteamClient.Name} SteamID={SteamClient.SteamId}, RelayStatus={SteamNetworkingUtils.Status})");
             return true;
@@ -84,6 +102,69 @@ public class SteamworksTransport : INetworkTransport
             }
         };
         SteamNetworkingUtils.DebugLevel = NetDebugOutput.Important;
+    }
+
+    private static void HookRichPresence()
+    {
+        if (_richPresenceHooked)
+            return;
+
+        _richPresenceHooked = true;
+        SteamFriends.OnGameRichPresenceJoinRequested += HandleGameRichPresenceJoinRequested;
+    }
+
+    private static void HandleGameRichPresenceJoinRequested(Friend friend, string connectString)
+    {
+        Plugin.Log.LogInfo($"[Steamworks] Received rich presence join request from '{friend.Name}' ({friend.Id}): '{connectString}'");
+
+        if (string.IsNullOrWhiteSpace(connectString))
+            return;
+
+        string trimmed = connectString.Trim();
+        if (!trimmed.StartsWith(ConnectPrefix, StringComparison.OrdinalIgnoreCase))
+        {
+            Plugin.Log.LogWarning($"[Steamworks] Ignoring unrecognized connect string: '{connectString}'");
+            return;
+        }
+
+        string steamIdPart = trimmed.Substring(ConnectPrefix.Length).Trim();
+        int spaceIdx = steamIdPart.IndexOf(' ');
+        if (spaceIdx >= 0)
+            steamIdPart = steamIdPart.Substring(0, spaceIdx);
+
+        if (!ulong.TryParse(steamIdPart, out ulong hostSteamId) || hostSteamId == 0)
+        {
+            Plugin.Log.LogWarning($"[Steamworks] Invalid host SteamID in connect string: '{connectString}'");
+            return;
+        }
+
+        MainThreadDispatcher.Enqueue(() =>
+        {
+            bool inGame = PlayerController.Instance != null && InGameManager.Instance?.CurrentStageController != null;
+            if (!inGame)
+            {
+                Plugin.Log.LogWarning($"[Steamworks] Ignoring Steam invite from '{friend.Name}' while in Main Menu. Load a game save first.");
+                OnInviteIgnoredNotInGame?.Invoke(friend.Name);
+                return;
+            }
+
+            if (hostSteamId == (ulong)SteamClient.SteamId)
+            {
+                Plugin.Log.LogWarning("[Steamworks] Ignoring Steam invite pointing to local SteamID.");
+                return;
+            }
+
+            Plugin.Log.LogInfo($"[Steamworks] Connecting to invited host SteamID {hostSteamId} (from '{friend.Name}')...");
+            NetworkManager.Connect(new SteamworksTransport(), hostSteamId.ToString());
+        });
+    }
+
+    public static void RunCallbacks()
+    {
+        if (!_steamInitialized || !SteamClient.IsValid)
+            return;
+
+        SteamClient.RunCallbacks();
     }
 
     public bool StartHost(int port = 7777)
@@ -275,6 +356,13 @@ public class SteamworksTransport : INetworkTransport
 
         try
         {
+            if (_richPresenceHooked)
+            {
+                SteamFriends.OnGameRichPresenceJoinRequested -= HandleGameRichPresenceJoinRequested;
+                _richPresenceHooked = false;
+            }
+
+            SteamFriends.ClearRichPresence();
             SteamClient.Shutdown();
         }
         catch (Exception ex)

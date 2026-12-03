@@ -73,6 +73,9 @@ public class Plugin : BasePlugin
 				Log.LogWarning($"[UniverseLib] {msg}");
 		}, config);
 
+		// Immediately initialise Steam so we can take advantage of friends list
+		SteamworksTransport.EnsureSteamClient();
+
 		Log.LogInfo("[SFM Multiplayer] Initialized successfully.");
 	}
 
@@ -108,6 +111,8 @@ public class Plugin : BasePlugin
 
 		MainThreadDispatcher.Update();
 		NetworkManager.Update();
+		if (NetworkManager.Transport is not SteamworksTransport)
+			SteamworksTransport.RunCallbacks();
 		PlayerSyncManager.Update();
 		RemotePlayerManager.Update();
 		NpcSyncManager.Update();
