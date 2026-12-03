@@ -1,5 +1,6 @@
 using System;
 using ExposureUnnoticed2.Object3D.NPC.Script;
+using ExposureUnnoticed2.Object3D.NPC.Script.State.Toilet;
 using ExposureUnnoticed2.Object3D.NpcCar;
 using ExposureUnnoticed2.Object3D.Player.Scripts;
 using ExposureUnnoticed2.Object3D.ScenePlops.AutoDoor;
@@ -330,6 +331,110 @@ public static class AmbientSyncPatches
     {
         if (__instance != null)
             AmbientSyncManager.BroadcastDoorSetLocked(__instance, isLocked);
+    }
+
+    private static bool CaptureDoorLockedState(CommonDoorController? door)
+    {
+        return door != null && door.IsLocked;
+    }
+
+    private static void BroadcastDoorLockIfChanged(CommonDoorController? door, bool wasLocked, bool requireStageOwner)
+    {
+        if (door == null)
+            return;
+        if (requireStageOwner && StageOwnershipManager.ShouldSuppressLocalSimulation)
+            return;
+        if (door.IsLocked != wasLocked)
+            AmbientSyncManager.BroadcastDoorSetLocked(door, door.IsLocked);
+    }
+
+    [HarmonyPatch(typeof(CommonDoorController), nameof(CommonDoorController._Awake_b__20_1))]
+    [HarmonyPrefix]
+    public static void CommonDoorController_MenuLock_Prefix(CommonDoorController __instance, out bool __state)
+    {
+        __state = CaptureDoorLockedState(__instance);
+    }
+
+    [HarmonyPatch(typeof(CommonDoorController), nameof(CommonDoorController._Awake_b__20_1))]
+    [HarmonyPostfix]
+    public static void CommonDoorController_MenuLock_Postfix(CommonDoorController __instance, bool __state)
+    {
+        BroadcastDoorLockIfChanged(__instance, __state, requireStageOwner: false);
+    }
+
+    [HarmonyPatch(typeof(CommonDoorController), nameof(CommonDoorController.OnInteract))]
+    [HarmonyPrefix]
+    public static void CommonDoorController_OnInteract_Prefix(CommonDoorController __instance, out bool __state)
+    {
+        __state = CaptureDoorLockedState(__instance);
+    }
+
+    [HarmonyPatch(typeof(CommonDoorController), nameof(CommonDoorController.OnInteract))]
+    [HarmonyPostfix]
+    public static void CommonDoorController_OnInteract_Postfix(CommonDoorController __instance, bool __state)
+    {
+        BroadcastDoorLockIfChanged(__instance, __state, requireStageOwner: false);
+    }
+
+    [HarmonyPatch(typeof(NpcToiletKoshitsuState), nameof(NpcToiletKoshitsuState.UpdateCloseDoor))]
+    [HarmonyPrefix]
+    public static void NpcToiletKoshitsuState_UpdateCloseDoor_Prefix(NpcToiletKoshitsuState __instance, out bool __state)
+    {
+        __state = CaptureDoorLockedState(__instance?.toiletController?.commonDoorController);
+    }
+
+    [HarmonyPatch(typeof(NpcToiletKoshitsuState), nameof(NpcToiletKoshitsuState.UpdateCloseDoor))]
+    [HarmonyPostfix]
+    public static void NpcToiletKoshitsuState_UpdateCloseDoor_Postfix(NpcToiletKoshitsuState __instance, bool __state)
+    {
+        BroadcastDoorLockIfChanged(__instance?.toiletController?.commonDoorController, __state, requireStageOwner: true);
+    }
+
+    [HarmonyPatch(typeof(NpcToiletKoshitsuState), nameof(NpcToiletKoshitsuState.UpdateOpenFromInside))]
+    [HarmonyPrefix]
+    public static void NpcToiletKoshitsuState_UpdateOpenFromInside_Prefix(NpcToiletKoshitsuState __instance, out bool __state)
+    {
+        __state = CaptureDoorLockedState(__instance?.toiletController?.commonDoorController);
+    }
+
+    [HarmonyPatch(typeof(NpcToiletKoshitsuState), nameof(NpcToiletKoshitsuState.UpdateOpenFromInside))]
+    [HarmonyPostfix]
+    public static void NpcToiletKoshitsuState_UpdateOpenFromInside_Postfix(NpcToiletKoshitsuState __instance, bool __state)
+    {
+        BroadcastDoorLockIfChanged(__instance?.toiletController?.commonDoorController, __state, requireStageOwner: true);
+    }
+
+    [HarmonyPatch(typeof(ToiletController), nameof(ToiletController.OnChangeTime))]
+    [HarmonyPrefix]
+    public static void ToiletController_OnChangeTime_Prefix(ToiletController __instance, out bool __state)
+    {
+        __state = CaptureDoorLockedState(__instance?.commonDoorController);
+    }
+
+    [HarmonyPatch(typeof(ToiletController), nameof(ToiletController.OnChangeTime))]
+    [HarmonyPostfix]
+    public static void ToiletController_OnChangeTime_Postfix(ToiletController __instance, bool __state)
+    {
+        BroadcastDoorLockIfChanged(__instance?.commonDoorController, __state, requireStageOwner: true);
+    }
+
+    [HarmonyPatch(typeof(ToiletController), nameof(ToiletController.ActiveBlockPlayer))]
+    [HarmonyPrefix]
+    public static void ToiletController_ActiveBlockPlayer_Prefix(ToiletController __instance, out bool __state)
+    {
+        __state = __instance != null && __instance.playerBlocker != null && __instance.playerBlocker.activeInHierarchy;
+    }
+
+    [HarmonyPatch(typeof(ToiletController), nameof(ToiletController.ActiveBlockPlayer))]
+    [HarmonyPostfix]
+    public static void ToiletController_ActiveBlockPlayer_Postfix(ToiletController __instance, bool __state)
+    {
+        if (__instance == null)
+            return;
+
+        bool nowBlocked = __instance.playerBlocker != null && __instance.playerBlocker.activeInHierarchy;
+        if (nowBlocked != __state)
+            AmbientSyncManager.BroadcastToiletPlayerBlock(__instance, nowBlocked);
     }
 
     [HarmonyPatch(typeof(ToiletController), nameof(ToiletController.PlayFlash))]

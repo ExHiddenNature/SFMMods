@@ -32,6 +32,9 @@ public static class AmbientSyncManager
     private const byte DoorActionOpenClose = 0;
     private const byte DoorActionSetLocked = 1;
 
+    private const byte ToiletActionFlush = 0;
+    private const byte ToiletActionSetBlocked = 1;
+
     private const byte PinponActionSpawn = 0;
     private const byte PinponActionState = 1;
     private const byte PinponActionRing = 2;
@@ -396,7 +399,19 @@ public static class AmbientSyncManager
         if (idx < 0)
             return;
 
-        SendFacilityPacket(FacilityKind.Toilet, idx, 0, 0, 0f, false);
+        SendFacilityPacket(FacilityKind.Toilet, idx, ToiletActionFlush, 0, 0f, false);
+    }
+
+    public static void BroadcastToiletPlayerBlock(ToiletController toilet, bool isBlocked)
+    {
+        if (!ShouldBroadcastFacility() || StageOwnershipManager.ShouldSuppressLocalSimulation)
+            return;
+
+        int idx = StagePlopRegistry.GetIndex(toilet);
+        if (idx < 0)
+            return;
+
+        SendFacilityPacket(FacilityKind.Toilet, idx, ToiletActionSetBlocked, 0, 0f, isBlocked);
     }
 
     public static void BroadcastWasherStart(WasherMachineController washer, int useTime, bool byNpc)
@@ -544,7 +559,7 @@ public static class AmbientSyncManager
             }
         }
 
-        // 3. Facilities state (CommonDoors + PinponDoors + Washers + Elevator)
+        // 3. Facilities state (CommonDoors + Toilets + PinponDoors + AutoDoors + Washers + Elevator)
         var doors = StagePlopRegistry.CommonDoors;
         for (int i = 0; i < doors.Count; i++)
         {
@@ -554,8 +569,22 @@ public static class AmbientSyncManager
             {
                 Kind = FacilityKind.CommonDoor,
                 PlopIndex = i,
+                StateByte = (byte)(d.currentIsActiveInteract ? 0 : 1),
                 BoolArg1 = d.IsCurrentOpen,
                 BoolArg2 = d.IsLocked,
+            });
+        }
+
+        var toilets = StagePlopRegistry.Toilets;
+        for (int i = 0; i < toilets.Count; i++)
+        {
+            var t = toilets[i];
+            if (t == null) continue;
+            snapshot.Facilities.Add(new FacilityStateData
+            {
+                Kind = FacilityKind.Toilet,
+                PlopIndex = i,
+                BoolArg1 = t.playerBlocker != null && t.playerBlocker.activeInHierarchy,
             });
         }
 
@@ -725,7 +754,14 @@ public static class AmbientSyncManager
                         door.SetLocked(f.BoolArg2);
                         if (door.IsCurrentOpen != f.BoolArg1)
                             door.OpenClose();
+                        door.currentIsActiveInteract = f.StateByte == 0;
                     }
+                }
+                else if (f.Kind == FacilityKind.Toilet)
+                {
+                    var toilet = StagePlopRegistry.GetToilet(f.PlopIndex);
+                    if (toilet != null)
+                        ApplyToiletPlayerBlock(toilet, f.BoolArg1);
                 }
                 else if (f.Kind == FacilityKind.PinponDoor)
                 {
@@ -921,7 +957,11 @@ public static class AmbientSyncManager
                 case FacilityKind.Toilet:
                 {
                     var toilet = StagePlopRegistry.GetToilet(packet.PlopIndex);
-                    toilet?.PlayFlash();
+                    if (toilet == null) return;
+                    if (packet.Action == ToiletActionFlush)
+                        toilet.PlayFlash();
+                    else if (packet.Action == ToiletActionSetBlocked)
+                        ApplyToiletPlayerBlock(toilet, packet.BoolArg);
                     break;
                 }
 
@@ -975,6 +1015,14 @@ public static class AmbientSyncManager
         {
             IsApplyingFacilitySync = false;
         }
+    }
+
+    private static void ApplyToiletPlayerBlock(ToiletController toilet, bool isBlocked)
+    {
+        toilet.ActiveBlockPlayer(isActive: isBlocked, isForce: true);
+        var door = toilet.commonDoorController;
+        if (door != null)
+            door.currentIsActiveInteract = !isBlocked;
     }
 
     private static void SpawnReplicaCar(
