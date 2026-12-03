@@ -15,6 +15,9 @@ using ExposureUnnoticed2.Object3D.ScenePlops.Toilet;
 using ExposureUnnoticed2.Object3D.ScenePlops.WasherMachine;
 using ExposureUnnoticed2.Scripts.InGame;
 using ExposureUnnoticed2.Scripts.InGame.SceneProcessManager;
+using ExposureUnnoticed2.Scripts.Mission;
+using ExposureUnnoticed2.Scripts.Sound;
+using Il2CppInterop.Runtime.InteropTypes.Arrays;
 using SFM.Multiplayer.Attributes;
 using SFM.Multiplayer.Core;
 using SFM.Multiplayer.Networking;
@@ -43,9 +46,11 @@ public static class AmbientSyncManager
     private const byte WasherActionTake = 1;
     private const byte WasherActionNpcReserve = 2;
 
-    private const byte ElevatorActionOpenClose = 0;
-    private const byte ElevatorActionPressFloor = 1;
-    private const byte ElevatorActionPressByNpc = 2;
+    private const byte ElevatorReqOpenClose = 0;
+    private const byte ElevatorReqFloor = 1;
+    private const byte ElevatorReqEntranceCall = 2;
+
+    private const float ElevatorMoveSendIntervalSeconds = 0.05f;
 
     private const byte ConbiniActionEnterSound = 0;
     private const byte ConbiniActionRegiEnd = 1;
@@ -53,12 +58,30 @@ public static class AmbientSyncManager
     private const byte AutoDoorActionExit = 0;
     private const byte AutoDoorActionEnter = 1;
 
+    private sealed class TrackedElevatorSyncState
+    {
+        public ElevatorController.ElevatorState LastState;
+        public ElevatorController.ArrowState LastArrow;
+        public int LastCurrentFloor;
+        public int LastMoveTargetFloor;
+        public ulong LastUpMask;
+        public ulong LastDownMask;
+        public float NextMovePacketTime;
+        public uint OutMoveSequence;
+        public uint InMoveSequence;
+        public bool HasRemoteMoveTarget;
+        public float TargetBoxY;
+        public float TargetVelocityY;
+        public float LastMovePacketTime;
+    }
+
     private static readonly Dictionary<int, NpcCarController> _netIdToCar = new();
     private static readonly Dictionary<IntPtr, int> _carPtrToNetId = new();
     private static readonly Dictionary<int, ulong> _remoteWasherOwners = new();
     private static readonly Dictionary<IntPtr, float> _pendingSnapshotWashTimes = new();
     private static readonly Dictionary<int, HashSet<ulong>> _remoteAutoDoorOccupants = new();
     private static readonly Dictionary<int, int> _pendingPinponNpcLinks = new();
+    private static readonly Dictionary<IntPtr, TrackedElevatorSyncState> _elevatorStates = new();
     private static int _nextCarNetId = 1;
 
     public static bool IsApplyingFacilitySync { get; private set; }
@@ -104,6 +127,7 @@ public static class AmbientSyncManager
         _pendingSnapshotWashTimes.Clear();
         _remoteAutoDoorOccupants.Clear();
         _pendingPinponNpcLinks.Clear();
+        _elevatorStates.Clear();
         _nextCarNetId = 1;
         IsApplyingFacilitySync = false;
         IsApplyingAmbientSync = false;
@@ -462,40 +486,247 @@ public static class AmbientSyncManager
         SendFacilityPacket(FacilityKind.Conbini, idx, isRegiEnd ? ConbiniActionRegiEnd : ConbiniActionEnterSound, 0, 0f, isRegiEnd);
     }
 
-    public static void BroadcastElevatorOpenClose(ElevatorController elevator, bool isOpen)
+    public static void RequestElevatorOpenClose(ElevatorController elevator, bool isOpen)
     {
-        if (!ShouldBroadcastFacility())
-            return;
-
-        int idx = StagePlopRegistry.GetIndex(elevator);
-        if (idx < 0)
-            return;
-
-        SendFacilityPacket(FacilityKind.Elevator, idx, ElevatorActionOpenClose, 0, 0f, isOpen);
+        SendElevatorRequest(elevator, ElevatorReqOpenClose, 0, isOpen);
     }
 
-    public static void BroadcastElevatorPressFloor(ElevatorController elevator, int floor)
+    public static void RequestElevatorFloor(ElevatorController elevator, int floor)
     {
-        if (!ShouldBroadcastFacility())
-            return;
-
-        int idx = StagePlopRegistry.GetIndex(elevator);
-        if (idx < 0)
-            return;
-
-        SendFacilityPacket(FacilityKind.Elevator, idx, ElevatorActionPressFloor, floor, 0f, false);
+        SendElevatorRequest(elevator, ElevatorReqFloor, floor, false);
     }
 
-    public static void BroadcastElevatorPressByNpc(ElevatorController elevator, int floor, bool isUp)
+    public static void RequestElevatorEntranceCall(ElevatorController elevator, int floor, bool isUp)
     {
-        if (!ShouldBroadcastFacility())
+        SendElevatorRequest(elevator, ElevatorReqEntranceCall, floor, isUp);
+    }
+
+    private static void SendElevatorRequest(ElevatorController? elevator, byte action, int intArg, bool boolArg)
+    {
+        if (!ShouldBroadcastFacility() || elevator == null)
+            return;
+
+        ulong ownerPeer = StageOwnershipManager.CurrentOwnerPeerId;
+        if (ownerPeer == 0 || ownerPeer == NetworkManager.LocalPeerId)
             return;
 
         int idx = StagePlopRegistry.GetIndex(elevator);
         if (idx < 0)
             return;
 
-        SendFacilityPacket(FacilityKind.Elevator, idx, ElevatorActionPressByNpc, floor, 0f, isUp);
+        SendFacilityPacket(FacilityKind.Elevator, idx, action, intArg, 0f, boolArg, targetPeerId: ownerPeer);
+    }
+
+    public static void SyncElevatorStateIfChanged(ElevatorController? elevator)
+    {
+        if (elevator == null
+            || !NetworkManager.IsConnected
+            || !NetworkManager.IsHandshakeComplete
+            || !StageOwnershipManager.IsLocalStageOwner
+            || StageOwnershipManager.CurrentStage == StageType.None)
+        {
+            return;
+        }
+
+        int idx = StagePlopRegistry.GetIndex(elevator);
+        if (idx < 0)
+            return;
+
+        ulong upMask = PackBoolArray(elevator.entranceButtonUpState);
+        ulong downMask = PackBoolArray(elevator.entranceButtonDownState);
+        var state = elevator.CurrentElevatorState;
+        var arrow = elevator.CurrentArrowState;
+        int curFloor = elevator.CurrentFloor;
+        int targetFloor = elevator.MoveTargetFloor;
+
+        if (!_elevatorStates.TryGetValue(elevator.Pointer, out var tracked))
+        {
+            tracked = new TrackedElevatorSyncState
+            {
+                LastState = state,
+                LastArrow = arrow,
+                LastCurrentFloor = curFloor,
+                LastMoveTargetFloor = targetFloor,
+                LastUpMask = upMask,
+                LastDownMask = downMask,
+            };
+            _elevatorStates[elevator.Pointer] = tracked;
+
+            // Avoid spurious startup packet when elevator is idle in default state with empty queues
+            if (state == ElevatorController.ElevatorState.StopDoorClose
+                && arrow == ElevatorController.ArrowState.Stop
+                && curFloor == 0
+                && targetFloor == 0
+                && upMask == 0
+                && downMask == 0)
+            {
+                return;
+            }
+        }
+        else if (tracked.LastState == state
+            && tracked.LastArrow == arrow
+            && tracked.LastCurrentFloor == curFloor
+            && tracked.LastMoveTargetFloor == targetFloor
+            && tracked.LastUpMask == upMask
+            && tracked.LastDownMask == downMask)
+        {
+            return;
+        }
+
+        tracked.LastState = state;
+        tracked.LastArrow = arrow;
+        tracked.LastCurrentFloor = curFloor;
+        tracked.LastMoveTargetFloor = targetFloor;
+        tracked.LastUpMask = upMask;
+        tracked.LastDownMask = downMask;
+
+        new PacketElevatorState
+        {
+            Stage = StageOwnershipManager.CurrentStage,
+            Epoch = StageOwnershipManager.CurrentEpoch,
+            Data = BuildElevatorStateData(idx, elevator, upMask, downMask),
+        }.Send();
+    }
+
+    public static void OnStageOwnerElevatorFixedTick(ElevatorController? elevator)
+    {
+        if (elevator == null
+            || !NetworkManager.IsConnected
+            || !NetworkManager.IsHandshakeComplete
+            || !StageOwnershipManager.IsLocalStageOwner
+            || StageOwnershipManager.CurrentStage == StageType.None)
+        {
+            return;
+        }
+
+        SyncElevatorStateIfChanged(elevator);
+
+        if (elevator.CurrentElevatorState != ElevatorController.ElevatorState.Moving || elevator.elevatorBox == null)
+            return;
+
+        if (!_elevatorStates.TryGetValue(elevator.Pointer, out var tracked))
+            return;
+
+        float now = Time.unscaledTime;
+        if (now < tracked.NextMovePacketTime)
+            return;
+
+        int idx = StagePlopRegistry.GetIndex(elevator);
+        if (idx < 0)
+            return;
+
+        tracked.NextMovePacketTime = now + ElevatorMoveSendIntervalSeconds;
+
+        float boxY = elevator.elevatorBox.transform.position.y;
+        float speedVal = elevator.speed != null ? elevator.speed.Current : 0f;
+        float velY = 0f;
+        var entrances = elevator.elevatorEntrances;
+        int targetFloor = elevator.MoveTargetFloor;
+        if (entrances != null && targetFloor >= 0 && targetFloor < entrances.Length && entrances[targetFloor] != null)
+        {
+            float targetY = entrances[targetFloor].transform.position.y;
+            velY = targetY - boxY > 0f ? speedVal : -speedVal;
+        }
+
+        new PacketElevatorMove
+        {
+            Stage = StageOwnershipManager.CurrentStage,
+            Epoch = StageOwnershipManager.CurrentEpoch,
+            Sequence = ++tracked.OutMoveSequence,
+            PlopIndex = idx,
+            Arrow = (byte)elevator.CurrentArrowState,
+            CurrentFloor = elevator.CurrentFloor,
+            MoveTargetFloor = targetFloor,
+            BoxY = boxY,
+            VelocityY = velY,
+        }.Send();
+    }
+
+    public static void UpdateReplicaElevatorFixed(ElevatorController? elevator)
+    {
+        if (elevator == null
+            || elevator.elevatorBox == null
+            || elevator.CurrentElevatorState != ElevatorController.ElevatorState.Moving)
+        {
+            return;
+        }
+
+        if (!_elevatorStates.TryGetValue(elevator.Pointer, out var tracked) || !tracked.HasRemoteMoveTarget)
+            return;
+
+        float extrapAge = Mathf.Clamp(Time.unscaledTime - tracked.LastMovePacketTime, 0f, 0.12f);
+        float desiredY = tracked.TargetBoxY + tracked.TargetVelocityY * extrapAge;
+
+        var entrances = elevator.elevatorEntrances;
+        if (entrances != null && entrances.Length > 0)
+        {
+            float minY = float.MaxValue;
+            float maxY = float.MinValue;
+            for (int i = 0; i < entrances.Length; i++)
+            {
+                if (entrances[i] == null) continue;
+                float y = entrances[i].transform.position.y;
+                if (y < minY) minY = y;
+                if (y > maxY) maxY = y;
+            }
+            if (minY <= maxY)
+                desiredY = Mathf.Clamp(desiredY, minY, maxY);
+        }
+
+        var boxTr = elevator.elevatorBox.transform;
+        Vector3 boxPos = boxTr.position;
+        float oldY = boxPos.y;
+        float error = desiredY - oldY;
+        float fixedDt = Time.fixedDeltaTime;
+
+        float newY;
+        if (Mathf.Abs(error) > 2.5f || fixedDt <= 0.0001f)
+        {
+            newY = desiredY;
+        }
+        else
+        {
+            float stepVel = tracked.TargetVelocityY + error * 8f;
+            newY = oldY + stepVel * fixedDt;
+        }
+
+        boxPos.y = newY;
+        boxTr.position = boxPos;
+
+        if (entrances != null)
+        {
+            for (int i = 0; i < entrances.Length; i++)
+            {
+                var ent = entrances[i];
+                if (ent != null && Mathf.Abs(ent.transform.position.y - newY) < 1.0f)
+                {
+                    elevator.CurrentFloor = i;
+                    break;
+                }
+            }
+
+            int targetFloor = elevator.MoveTargetFloor;
+            if (!elevator.isSoundedBell
+                && targetFloor >= 0
+                && targetFloor < entrances.Length
+                && entrances[targetFloor] != null
+                && Mathf.Abs(entrances[targetFloor].transform.position.y - newY) <= 0.8f)
+            {
+                elevator.isSoundedBell = true;
+                elevator.soundController?.PlayBell();
+            }
+        }
+
+        if (fixedDt > 0.0001f)
+        {
+            float appliedVelY = (newY - oldY) / fixedDt;
+            var pushVel = new Vector3(0f, appliedVelY, 0f);
+            var playerTr = PlayerController.Instance?.Pca?.Transform;
+            if (playerTr != null && elevator.PushBounds.Contains(playerTr.position))
+                PlayerFacade.Instance?.Push(pushVel, isFixed: true);
+
+            DroppedItemManager.Instance?.PushInElevator(elevator.PushBounds, pushVel, isFixed: true, isConstant: false);
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -696,13 +927,11 @@ public static class AmbientSyncManager
         {
             var e = elevators[i];
             if (e == null) continue;
-            snapshot.Facilities.Add(new FacilityStateData
-            {
-                Kind = FacilityKind.Elevator,
-                PlopIndex = i,
-                StateByte = (byte)e.CurrentElevatorState,
-                IntArg = e.MoveTargetFloor,
-            });
+            snapshot.Elevators.Add(BuildElevatorStateData(
+                i,
+                e,
+                PackBoolArray(e.entranceButtonUpState),
+                PackBoolArray(e.entranceButtonDownState)));
         }
 
         // 4. Occupied sit benches
@@ -784,18 +1013,20 @@ public static class AmbientSyncManager
                     if (washer != null)
                         ApplyWasherSnapshot(f.PlopIndex, washer, f, packet.SenderPeerId);
                 }
-                else if (f.Kind == FacilityKind.Elevator)
-                {
-                    var el = StagePlopRegistry.GetElevator(f.PlopIndex);
-                    if (el != null && f.IntArg != el.CurrentFloor)
-                        el.OnPressFloor(f.IntArg);
-                }
                 else if (f.Kind == FacilityKind.AutoDoor)
                 {
                     var autoDoor = StagePlopRegistry.GetAutoDoor(f.PlopIndex);
                     if (autoDoor != null)
                         ApplyAutoDoorSnapshot(f.PlopIndex, autoDoor, f);
                 }
+            }
+
+            for (int i = 0; i < packet.Elevators.Count; i++)
+            {
+                var elData = packet.Elevators[i];
+                var el = StagePlopRegistry.GetElevator(elData.PlopIndex);
+                if (el != null)
+                    ApplyElevatorState(el, elData, isSnapshot: true);
             }
 
             for (int i = 0; i < packet.SitEntries.Count; i++)
@@ -991,14 +1222,19 @@ public static class AmbientSyncManager
 
                 case FacilityKind.Elevator:
                 {
+                    if (!StageOwnershipManager.IsLocalStageOwner)
+                        return;
+
                     var elevator = StagePlopRegistry.GetElevator(packet.PlopIndex);
                     if (elevator == null) return;
-                    if (packet.Action == ElevatorActionOpenClose)
+                    if (packet.Action == ElevatorReqOpenClose)
                         elevator.OnPressOpenClose(packet.BoolArg);
-                    else if (packet.Action == ElevatorActionPressFloor)
+                    else if (packet.Action == ElevatorReqFloor)
                         elevator.OnPressFloor(packet.IntArg);
-                    else if (packet.Action == ElevatorActionPressByNpc)
-                        elevator.PressEntranceByNpc(packet.IntArg, packet.BoolArg);
+                    else if (packet.Action == ElevatorReqEntranceCall)
+                        ApplyEntranceButtonCall(elevator, packet.IntArg, packet.BoolArg);
+
+                    SyncElevatorStateIfChanged(elevator);
                     break;
                 }
 
@@ -1023,6 +1259,271 @@ public static class AmbientSyncManager
         var door = toilet.commonDoorController;
         if (door != null)
             door.currentIsActiveInteract = !isBlocked;
+    }
+
+    [PacketListener(PacketTarget.Both, PacketFlags.None)]
+    private static void HandlePacketElevatorState(ulong senderPeerId, PacketElevatorState packet)
+    {
+        if (!StageOwnershipManager.IsValidStagePacket(packet.Stage, packet.Epoch))
+            return;
+        if (packet.SenderPeerId == NetworkManager.LocalPeerId || StageOwnershipManager.IsLocalStageOwner)
+            return;
+
+        var elevator = StagePlopRegistry.GetElevator(packet.Data.PlopIndex);
+        if (elevator == null)
+            return;
+
+        bool prevApplying = IsApplyingFacilitySync;
+        IsApplyingFacilitySync = true;
+        try
+        {
+            ApplyElevatorState(elevator, packet.Data, isSnapshot: false);
+        }
+        finally
+        {
+            IsApplyingFacilitySync = prevApplying;
+        }
+    }
+
+    [PacketListener(PacketTarget.Both, PacketFlags.None)]
+    private static void HandlePacketElevatorMove(ulong senderPeerId, PacketElevatorMove packet)
+    {
+        if (!StageOwnershipManager.IsValidStagePacket(packet.Stage, packet.Epoch))
+            return;
+        if (packet.SenderPeerId == NetworkManager.LocalPeerId || StageOwnershipManager.IsLocalStageOwner)
+            return;
+
+        var elevator = StagePlopRegistry.GetElevator(packet.PlopIndex);
+        if (elevator == null)
+            return;
+
+        var tracked = GetOrCreateTrackedElevatorState(elevator);
+        if ((int)(packet.Sequence - tracked.InMoveSequence) <= 0 && tracked.InMoveSequence != 0)
+            return;
+
+        tracked.InMoveSequence = packet.Sequence;
+        tracked.TargetBoxY = packet.BoxY;
+        tracked.TargetVelocityY = packet.VelocityY;
+        tracked.HasRemoteMoveTarget = true;
+        tracked.LastMovePacketTime = Time.unscaledTime;
+
+        elevator.CurrentArrowState = (ElevatorController.ArrowState)packet.Arrow;
+        elevator.CurrentFloor = packet.CurrentFloor;
+        elevator.MoveTargetFloor = packet.MoveTargetFloor;
+    }
+
+    private static TrackedElevatorSyncState GetOrCreateTrackedElevatorState(ElevatorController elevator)
+    {
+        if (!_elevatorStates.TryGetValue(elevator.Pointer, out var tracked))
+        {
+            tracked = new TrackedElevatorSyncState();
+            _elevatorStates[elevator.Pointer] = tracked;
+        }
+        return tracked;
+    }
+
+    private static ElevatorStateData BuildElevatorStateData(
+        int plopIndex,
+        ElevatorController elevator,
+        ulong upMask,
+        ulong downMask)
+    {
+        return new ElevatorStateData
+        {
+            PlopIndex = plopIndex,
+            State = (byte)elevator.CurrentElevatorState,
+            Arrow = (byte)elevator.CurrentArrowState,
+            CurrentFloor = elevator.CurrentFloor,
+            MoveTargetFloor = elevator.MoveTargetFloor,
+            BoxY = elevator.elevatorBox != null ? elevator.elevatorBox.transform.position.y : 0f,
+            OpenExtendRemainTime = elevator.openExtendRemainTime,
+            UpMask = upMask,
+            DownMask = downMask,
+        };
+    }
+
+    private static ulong PackBoolArray(Il2CppStructArray<bool>? arr)
+    {
+        if (arr == null)
+            return 0UL;
+
+        ulong mask = 0UL;
+        int len = Mathf.Min(arr.Length, 64);
+        for (int i = 0; i < len; i++)
+        {
+            if (arr[i])
+                mask |= 1UL << i;
+        }
+        return mask;
+    }
+
+    private static void ApplyButtonMasks(ElevatorController elevator, ulong upMask, ulong downMask)
+    {
+        var upArr = elevator.entranceButtonUpState;
+        if (upArr != null)
+        {
+            int len = Mathf.Min(upArr.Length, 64);
+            for (int i = 0; i < len; i++)
+                upArr[i] = (upMask & (1UL << i)) != 0;
+        }
+
+        var downArr = elevator.entranceButtonDownState;
+        if (downArr != null)
+        {
+            int len = Mathf.Min(downArr.Length, 64);
+            for (int i = 0; i < len; i++)
+                downArr[i] = (downMask & (1UL << i)) != 0;
+        }
+    }
+
+    private static void ApplyEntranceButtonCall(ElevatorController elevator, int floor, bool isUp)
+    {
+        var arr = isUp ? elevator.entranceButtonUpState : elevator.entranceButtonDownState;
+        if (arr == null || floor < 0 || floor >= arr.Length)
+            return;
+
+        arr[floor] = true;
+    }
+
+    private static void ApplyElevatorState(ElevatorController elevator, ElevatorStateData data, bool isSnapshot)
+    {
+        var prevState = elevator.CurrentElevatorState;
+        int prevFloor = elevator.CurrentFloor;
+        var nextState = (ElevatorController.ElevatorState)data.State;
+
+        ApplyButtonMasks(elevator, data.UpMask, data.DownMask);
+
+        elevator.CurrentArrowState = (ElevatorController.ArrowState)data.Arrow;
+        elevator.CurrentFloor = data.CurrentFloor;
+        elevator.MoveTargetFloor = data.MoveTargetFloor;
+        elevator.openExtendRemainTime = data.OpenExtendRemainTime;
+        elevator.CurrentElevatorState = nextState;
+
+        var tracked = GetOrCreateTrackedElevatorState(elevator);
+        tracked.LastState = nextState;
+        tracked.LastArrow = elevator.CurrentArrowState;
+        tracked.LastCurrentFloor = data.CurrentFloor;
+        tracked.LastMoveTargetFloor = data.MoveTargetFloor;
+        tracked.LastUpMask = data.UpMask;
+        tracked.LastDownMask = data.DownMask;
+        tracked.TargetBoxY = data.BoxY;
+        tracked.HasRemoteMoveTarget = true;
+        tracked.LastMovePacketTime = Time.unscaledTime;
+        if (nextState != ElevatorController.ElevatorState.Moving)
+            tracked.TargetVelocityY = 0f;
+
+        if (elevator.elevatorBox != null && (isSnapshot || nextState != ElevatorController.ElevatorState.Moving))
+        {
+            var boxTr = elevator.elevatorBox.transform;
+            Vector3 boxPos = boxTr.position;
+            float deltaY = data.BoxY - boxPos.y;
+            if (Mathf.Abs(deltaY) > 0.002f)
+            {
+                boxPos.y = data.BoxY;
+                boxTr.position = boxPos;
+
+                if (!isSnapshot && Mathf.Abs(deltaY) < 2.5f)
+                {
+                    var playerTr = PlayerController.Instance?.Pca?.Transform;
+                    if (playerTr != null && elevator.PushBounds.Contains(playerTr.position))
+                    {
+                        var ctrl = PlayerController.Instance;
+                        if (ctrl != null)
+                        {
+                            Vector3 p = playerTr.position;
+                            p.y += deltaY;
+                            playerTr.position = p;
+                        }
+                    }
+                }
+            }
+        }
+
+        bool doorShouldBeOpen = nextState == ElevatorController.ElevatorState.DoorOpening
+            || nextState == ElevatorController.ElevatorState.StopDoorOpen;
+
+        if (isSnapshot)
+        {
+            SetElevatorDoorsOpen(elevator, data.CurrentFloor, doorShouldBeOpen, closeAllOthers: true);
+            if (elevator.soundController?.moveVolume != null)
+                elevator.soundController.moveVolume.Target = nextState == ElevatorController.ElevatorState.Moving ? 1f : 0f;
+            if (elevator.speed != null)
+                elevator.speed.Current = nextState == ElevatorController.ElevatorState.Moving ? 0.8f : 0f;
+            return;
+        }
+
+        if (nextState == prevState && prevFloor == data.CurrentFloor)
+            return;
+
+        switch (nextState)
+        {
+            case ElevatorController.ElevatorState.Moving:
+                elevator.isSoundedBell = false;
+                if (elevator.speed != null)
+                    elevator.speed.Current = 0f;
+                elevator.soundController?.PlayMove();
+                break;
+
+            case ElevatorController.ElevatorState.DoorOpening:
+                SetElevatorDoorsOpen(elevator, data.CurrentFloor, isOpen: true, closeAllOthers: true);
+                elevator.soundController?.OnOpenDoor();
+                if (StageOwnershipManager.CurrentStage == StageType.Mansion && MissionStopElevatorNaked.Instance != null)
+                    MissionStopElevatorNaked.Instance.IsJustOpenElevatorEntranceFloor = elevator.CurrentFloor;
+                break;
+
+            case ElevatorController.ElevatorState.StopDoorOpen:
+                SetElevatorDoorsOpen(elevator, data.CurrentFloor, isOpen: true, closeAllOthers: prevFloor != data.CurrentFloor);
+                break;
+
+            case ElevatorController.ElevatorState.DoorClosing:
+                SetElevatorDoorsOpen(elevator, data.CurrentFloor, isOpen: false, closeAllOthers: prevFloor != data.CurrentFloor);
+                elevator.soundController?.OnCloseDoor();
+                break;
+
+            case ElevatorController.ElevatorState.StopDoorClose:
+                SetElevatorDoorsOpen(elevator, data.CurrentFloor, isOpen: false, closeAllOthers: prevFloor != data.CurrentFloor);
+                if (elevator.speed != null)
+                    elevator.speed.Current = 0f;
+                if (elevator.soundController?.moveVolume != null)
+                    elevator.soundController.moveVolume.Target = 0f;
+                break;
+        }
+    }
+
+    private static void SetElevatorDoorsOpen(
+        ElevatorController elevator,
+        int floor,
+        bool isOpen,
+        bool closeAllOthers)
+    {
+        if (elevator.elevatorBox != null)
+        {
+            if (isOpen)
+                elevator.elevatorBox.OpenDoor();
+            else
+                elevator.elevatorBox.CloseDoor();
+        }
+
+        var entrances = elevator.elevatorEntrances;
+        if (entrances == null)
+            return;
+
+        for (int i = 0; i < entrances.Length; i++)
+        {
+            var ent = entrances[i];
+            if (ent == null) continue;
+            if (i == floor)
+            {
+                if (isOpen)
+                    ent.OpenDoor();
+                else
+                    ent.CloseDoor();
+            }
+            else if (closeAllOthers)
+            {
+                ent.CloseDoor();
+            }
+        }
     }
 
     private static void SpawnReplicaCar(
@@ -1890,11 +2391,13 @@ public static class AmbientSyncManager
         float floatArg,
         bool boolArg,
         int intArg2 = 0,
-        bool boolArg2 = false)
+        bool boolArg2 = false,
+        ulong targetPeerId = 0)
     {
         new PacketFacilityInteract
         {
             Stage = StageOwnershipManager.CurrentStage,
+            TargetPeerId = targetPeerId,
             Kind = kind,
             PlopIndex = plopIndex,
             Action = action,

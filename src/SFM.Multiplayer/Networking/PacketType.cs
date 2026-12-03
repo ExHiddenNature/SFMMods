@@ -41,6 +41,8 @@ public enum PacketType : ushort
     AmbientSnapshot = 330,
     AmbientEvent = 331,
     FacilityInteract = 332,
+    ElevatorState = 333,
+    ElevatorMove = 334,
 }
 
 public enum PacketChannel

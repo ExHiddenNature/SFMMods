@@ -605,27 +605,168 @@ public static class AmbientSyncPatches
     }
 
     [HarmonyPatch(typeof(ElevatorController), nameof(ElevatorController.OnPressOpenClose))]
-    [HarmonyPostfix]
-    public static void ElevatorController_OpenClose_Postfix(ElevatorController __instance, bool isOpen)
+    [HarmonyPrefix]
+    public static bool ElevatorController_OpenClose_Prefix(ElevatorController __instance, bool isOpen)
     {
-        if (__instance != null)
-            AmbientSyncManager.BroadcastElevatorOpenClose(__instance, isOpen);
+        if (__instance != null && !AmbientSyncManager.IsApplyingFacilitySync && StageOwnershipManager.ShouldSuppressLocalSimulation)
+        {
+            AmbientSyncManager.RequestElevatorOpenClose(__instance, isOpen);
+            return false;
+        }
+
+        return true;
+    }
+
+    [HarmonyPatch(typeof(ElevatorController), nameof(ElevatorController.OnPressOpenClose))]
+    [HarmonyPostfix]
+    public static void ElevatorController_OpenClose_Postfix(ElevatorController __instance)
+    {
+        AmbientSyncManager.SyncElevatorStateIfChanged(__instance);
+    }
+
+    [HarmonyPatch(typeof(ElevatorController), nameof(ElevatorController.OnPressFloor))]
+    [HarmonyPrefix]
+    public static bool ElevatorController_PressFloor_Prefix(ElevatorController __instance, int floor)
+    {
+        if (__instance != null && !AmbientSyncManager.IsApplyingFacilitySync && StageOwnershipManager.ShouldSuppressLocalSimulation)
+        {
+            AmbientSyncManager.RequestElevatorFloor(__instance, floor);
+            return false;
+        }
+
+        return true;
     }
 
     [HarmonyPatch(typeof(ElevatorController), nameof(ElevatorController.OnPressFloor))]
     [HarmonyPostfix]
-    public static void ElevatorController_PressFloor_Postfix(ElevatorController __instance, int floor)
+    public static void ElevatorController_PressFloor_Postfix(ElevatorController __instance)
     {
-        if (__instance != null)
-            AmbientSyncManager.BroadcastElevatorPressFloor(__instance, floor);
+        AmbientSyncManager.SyncElevatorStateIfChanged(__instance);
+    }
+
+    private static bool HandleElevatorEntranceCallPrefix(ElevatorController.__c__DisplayClass49_0? closure, bool isUp)
+    {
+        var elevator = closure?.__4__this;
+        if (elevator == null)
+            return true;
+
+        if (!AmbientSyncManager.IsApplyingFacilitySync && StageOwnershipManager.ShouldSuppressLocalSimulation)
+        {
+            AmbientSyncManager.RequestElevatorEntranceCall(elevator, closure!.i1, isUp);
+            return false;
+        }
+
+        return true;
+    }
+
+    [HarmonyPatch(typeof(ElevatorController.__c__DisplayClass49_0), nameof(ElevatorController.__c__DisplayClass49_0._Awake_b__2))]
+    [HarmonyPrefix]
+    public static bool ElevatorController_CallUp_Prefix(ElevatorController.__c__DisplayClass49_0 __instance)
+    {
+        return HandleElevatorEntranceCallPrefix(__instance, isUp: true);
+    }
+
+    [HarmonyPatch(typeof(ElevatorController.__c__DisplayClass49_0), nameof(ElevatorController.__c__DisplayClass49_0._Awake_b__2))]
+    [HarmonyPostfix]
+    public static void ElevatorController_CallUp_Postfix(ElevatorController.__c__DisplayClass49_0 __instance)
+    {
+        AmbientSyncManager.SyncElevatorStateIfChanged(__instance?.__4__this);
+    }
+
+    [HarmonyPatch(typeof(ElevatorController.__c__DisplayClass49_0), nameof(ElevatorController.__c__DisplayClass49_0._Awake_b__3))]
+    [HarmonyPrefix]
+    public static bool ElevatorController_CallDown_Prefix(ElevatorController.__c__DisplayClass49_0 __instance)
+    {
+        return HandleElevatorEntranceCallPrefix(__instance, isUp: false);
+    }
+
+    [HarmonyPatch(typeof(ElevatorController.__c__DisplayClass49_0), nameof(ElevatorController.__c__DisplayClass49_0._Awake_b__3))]
+    [HarmonyPostfix]
+    public static void ElevatorController_CallDown_Postfix(ElevatorController.__c__DisplayClass49_0 __instance)
+    {
+        AmbientSyncManager.SyncElevatorStateIfChanged(__instance?.__4__this);
     }
 
     [HarmonyPatch(typeof(ElevatorController), nameof(ElevatorController.PressEntranceByNpc))]
     [HarmonyPostfix]
-    public static void ElevatorController_PressEntrance_Postfix(ElevatorController __instance, int floor, bool isUp)
+    public static void ElevatorController_PressEntrance_Postfix(ElevatorController __instance)
     {
-        if (__instance != null)
-            AmbientSyncManager.BroadcastElevatorPressByNpc(__instance, floor, isUp);
+        AmbientSyncManager.SyncElevatorStateIfChanged(__instance);
+    }
+
+    [HarmonyPatch(typeof(ElevatorController), nameof(ElevatorController.Update))]
+    [HarmonyPrefix]
+    public static bool ElevatorController_Update_Prefix(ElevatorController __instance)
+    {
+        if (__instance != null && StageOwnershipManager.ShouldSuppressLocalSimulation)
+        {
+            __instance.soundController?.OnUpdate();
+            return false;
+        }
+
+        return true;
+    }
+
+    [HarmonyPatch(typeof(ElevatorController), nameof(ElevatorController.Update))]
+    [HarmonyPostfix]
+    public static void ElevatorController_Update_Postfix(ElevatorController __instance)
+    {
+        AmbientSyncManager.SyncElevatorStateIfChanged(__instance);
+    }
+
+    [HarmonyPatch(typeof(ElevatorController), nameof(ElevatorController.FixedUpdate))]
+    [HarmonyPrefix]
+    public static bool ElevatorController_FixedUpdate_Prefix(ElevatorController __instance)
+    {
+        if (__instance != null && StageOwnershipManager.ShouldSuppressLocalSimulation)
+        {
+            AmbientSyncManager.UpdateReplicaElevatorFixed(__instance);
+            return false;
+        }
+
+        return true;
+    }
+
+    [HarmonyPatch(typeof(ElevatorController), nameof(ElevatorController.FixedUpdate))]
+    [HarmonyPostfix]
+    public static void ElevatorController_FixedUpdate_Postfix(ElevatorController __instance)
+    {
+        AmbientSyncManager.OnStageOwnerElevatorFixedTick(__instance);
+    }
+
+    [HarmonyPatch(typeof(ElevatorController), nameof(ElevatorController._Awake_b__49_0))]
+    [HarmonyPrefix]
+    public static bool ElevatorController_EndDoorOpening_Prefix()
+    {
+        return !StageOwnershipManager.ShouldSuppressLocalSimulation;
+    }
+
+    [HarmonyPatch(typeof(ElevatorController), nameof(ElevatorController._Awake_b__49_0))]
+    [HarmonyPostfix]
+    public static void ElevatorController_EndDoorOpening_Postfix(ElevatorController __instance)
+    {
+        AmbientSyncManager.SyncElevatorStateIfChanged(__instance);
+    }
+
+    [HarmonyPatch(typeof(ElevatorController), nameof(ElevatorController._Awake_b__49_1))]
+    [HarmonyPrefix]
+    public static bool ElevatorController_EndDoorClosing_Prefix()
+    {
+        return !StageOwnershipManager.ShouldSuppressLocalSimulation;
+    }
+
+    [HarmonyPatch(typeof(ElevatorController), nameof(ElevatorController._Awake_b__49_1))]
+    [HarmonyPostfix]
+    public static void ElevatorController_EndDoorClosing_Postfix(ElevatorController __instance)
+    {
+        AmbientSyncManager.SyncElevatorStateIfChanged(__instance);
+    }
+
+    [HarmonyPatch(typeof(ElevatorController), nameof(ElevatorController.OnChangeTime))]
+    [HarmonyPostfix]
+    public static void ElevatorController_OnChangeTime_Postfix(ElevatorController __instance)
+    {
+        AmbientSyncManager.SyncElevatorStateIfChanged(__instance);
     }
 
     private static bool IsLocalPlayerAutoDoorCollider(Collider? collider, out GameObject? localPlayerGo)

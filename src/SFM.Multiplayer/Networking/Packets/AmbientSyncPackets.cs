@@ -165,6 +165,7 @@ public class PacketAmbientSnapshot : BasePacket, IStageRoutedPacket
     public List<AmbientTalkPairData> TalkPairs = new();
     public List<AmbientSitData> SitEntries = new();
     public List<FacilityStateData> Facilities = new();
+    public List<ElevatorStateData> Elevators = new();
 
     public override void Serialize(BinaryWriter writer)
     {
@@ -188,6 +189,10 @@ public class PacketAmbientSnapshot : BasePacket, IStageRoutedPacket
         writer.Write((ushort)Facilities.Count);
         for (int i = 0; i < Facilities.Count; i++)
             Facilities[i].Write(writer);
+
+        writer.Write((ushort)Elevators.Count);
+        for (int i = 0; i < Elevators.Count; i++)
+            Elevators[i].Write(writer);
     }
 
     public static PacketAmbientSnapshot Deserialize(BinaryReader reader)
@@ -219,6 +224,11 @@ public class PacketAmbientSnapshot : BasePacket, IStageRoutedPacket
         packet.Facilities = new List<FacilityStateData>(facCount);
         for (int i = 0; i < facCount; i++)
             packet.Facilities.Add(FacilityStateData.Read(reader));
+
+        ushort elCount = reader.ReadUInt16();
+        packet.Elevators = new List<ElevatorStateData>(elCount);
+        for (int i = 0; i < elCount; i++)
+            packet.Elevators.Add(ElevatorStateData.Read(reader));
 
         return packet;
     }
@@ -330,6 +340,128 @@ public class PacketFacilityInteract : BasePacket, IStageRoutedPacket
             FloatArg = reader.ReadSingle(),
             BoolArg = reader.ReadBoolean(),
             BoolArg2 = reader.ReadBoolean(),
+        };
+    }
+}
+
+public struct ElevatorStateData
+{
+    public int PlopIndex;
+    public byte State;
+    public byte Arrow;
+    public int CurrentFloor;
+    public int MoveTargetFloor;
+    public float BoxY;
+    public float OpenExtendRemainTime;
+    public ulong UpMask;
+    public ulong DownMask;
+
+    public void Write(BinaryWriter writer)
+    {
+        writer.Write(PlopIndex);
+        writer.Write(State);
+        writer.Write(Arrow);
+        writer.Write(CurrentFloor);
+        writer.Write(MoveTargetFloor);
+        writer.Write(BoxY);
+        writer.Write(OpenExtendRemainTime);
+        writer.Write(UpMask);
+        writer.Write(DownMask);
+    }
+
+    public static ElevatorStateData Read(BinaryReader reader)
+    {
+        return new ElevatorStateData
+        {
+            PlopIndex = reader.ReadInt32(),
+            State = reader.ReadByte(),
+            Arrow = reader.ReadByte(),
+            CurrentFloor = reader.ReadInt32(),
+            MoveTargetFloor = reader.ReadInt32(),
+            BoxY = reader.ReadSingle(),
+            OpenExtendRemainTime = reader.ReadSingle(),
+            UpMask = reader.ReadUInt64(),
+            DownMask = reader.ReadUInt64(),
+        };
+    }
+}
+
+[Packet(PacketType.ElevatorState, PacketChannel.Reliable, PacketTarget.Both)]
+public class PacketElevatorState : BasePacket, IStageRoutedPacket
+{
+    public StageType Stage { get; set; }
+    public ulong SenderPeerId { get; set; }
+    public ulong TargetPeerId { get; set; }
+    public uint Epoch;
+    public ElevatorStateData Data;
+
+    public override void Serialize(BinaryWriter writer)
+    {
+        writer.Write((byte)Stage);
+        writer.Write(SenderPeerId);
+        writer.Write(TargetPeerId);
+        writer.Write(Epoch);
+        Data.Write(writer);
+    }
+
+    public static PacketElevatorState Deserialize(BinaryReader reader)
+    {
+        return new PacketElevatorState
+        {
+            Stage = (StageType)reader.ReadByte(),
+            SenderPeerId = reader.ReadUInt64(),
+            TargetPeerId = reader.ReadUInt64(),
+            Epoch = reader.ReadUInt32(),
+            Data = ElevatorStateData.Read(reader),
+        };
+    }
+}
+
+[Packet(PacketType.ElevatorMove, PacketChannel.Unreliable, PacketTarget.Both)]
+public class PacketElevatorMove : BasePacket, IStageRoutedPacket
+{
+    public StageType Stage { get; set; }
+    public ulong SenderPeerId { get; set; }
+    public ulong TargetPeerId { get; set; }
+    public uint Epoch;
+    public uint Sequence;
+    public int PlopIndex;
+    public byte Arrow;
+    public int CurrentFloor;
+    public int MoveTargetFloor;
+    public float BoxY;
+    public float VelocityY;
+
+    public override void Serialize(BinaryWriter writer)
+    {
+        writer.Write((byte)Stage);
+        writer.Write(SenderPeerId);
+        writer.Write(TargetPeerId);
+        writer.Write(Epoch);
+        writer.Write(Sequence);
+        writer.Write(PlopIndex);
+        writer.Write(Arrow);
+        writer.Write(CurrentFloor);
+        writer.Write(MoveTargetFloor);
+        writer.Write(BoxY);
+        writer.Write(VelocityY);
+    }
+
+    public static PacketElevatorMove Deserialize(BinaryReader reader)
+    {
+        return new PacketElevatorMove
+        {
+            Stage = (StageType)reader.ReadByte(),
+            SenderPeerId = reader.ReadUInt64(),
+            TargetPeerId = reader.ReadUInt64(),
+            Epoch = reader.ReadUInt32(),
+            Sequence = reader.ReadUInt32(),
+            PlopIndex = reader.ReadInt32(),
+            Arrow = reader.ReadByte(),
+            CurrentFloor = reader.ReadInt32(),
+            MoveTargetFloor = reader.ReadInt32(),
+            BoxY = reader.ReadSingle(),
+            VelocityY = reader.ReadSingle(),
         };
     }
 }
