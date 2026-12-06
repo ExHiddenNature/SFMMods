@@ -76,6 +76,7 @@ public class BanService
 			Identifier = normalized,
 			PlayerName = resolvedName
 		});
+		Plugin.Log.LogInfo($"[BanService] Banned '{resolvedName}' ({normalized}). Total banned: {_bannedPlayers.Count}");
 		SaveBans();
 		OnBansChanged?.Invoke();
 		return true;
@@ -84,20 +85,26 @@ public class BanService
 	public bool Unban(string? identifier)
 	{
 		if (string.IsNullOrWhiteSpace(identifier))
+		{
+			Plugin.Log.LogWarning("[BanService] Unban ignored: empty identifier.");
 			return false;
+		}
 
 		string normalized = identifier.Trim();
 		for (int i = 0; i < _bannedPlayers.Count; i++)
 		{
 			if (string.Equals(_bannedPlayers[i].Identifier, normalized, StringComparison.OrdinalIgnoreCase))
 			{
+				var removed = _bannedPlayers[i];
 				_bannedPlayers.RemoveAt(i);
+				Plugin.Log.LogInfo($"[BanService] Unbanned '{removed.PlayerName}' ({removed.Identifier}). Remaining banned: {_bannedPlayers.Count}");
 				SaveBans();
 				OnBansChanged?.Invoke();
 				return true;
 			}
 		}
 
+		Plugin.Log.LogWarning($"[BanService] Unban could not find '{normalized}' among {_bannedPlayers.Count} banned entry(s).");
 		return false;
 	}
 
@@ -130,6 +137,8 @@ public class BanService
 					PlayerName = string.IsNullOrWhiteSpace(entry.PlayerName) ? "Unknown" : entry.PlayerName.Trim()
 				});
 			}
+
+			Plugin.Log.LogInfo($"[BanService] Loaded {_bannedPlayers.Count} ban(s) from {BansFilePath}");
 		}
 		catch (Exception ex)
 		{
@@ -147,6 +156,7 @@ public class BanService
 
 			var json = JsonSerializer.Serialize(_bannedPlayers, JsonOptions);
 			File.WriteAllText(BansFilePath, json);
+			Plugin.Log.LogInfo($"[BanService] Saved {_bannedPlayers.Count} ban(s) to {BansFilePath}");
 		}
 		catch (Exception ex)
 		{
