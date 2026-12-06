@@ -119,9 +119,12 @@ public static class PuppetStripper
             UnityEngine.Object.DestroyImmediate(tempStaging);
             tempStaging = null;
 
+            ResetCloneBaselineTransformsBeforeInit(localController, clone);
+
             var dummyPca = new PlayerClassAccessor(clonePlayer, DroppedItemManager.Instance);
             dummyPca.Initialize();
             dummyPca.Dispose();
+            CopyUnscaledBaselinesToPuppet(localController, dummyPca);
 
             // Restore local player singletons immediately after PCA init/dispose
             PlayerFacade.Instance = localFacade;
@@ -685,5 +688,63 @@ public static class PuppetStripper
         }
 
         return (mainAnim, futanariAnim);
+    }
+
+    /// <summary>
+    /// Restores the cloned avatar transforms to the local controller's unscaled baselines
+    /// before dummyPca.Initialize() runs, so active local height, head scale, breast rotation,
+    /// heels, and vertical avatar offset do not bake into the puppet's 1.0x reference values.
+    /// </summary>
+    private static void ResetCloneBaselineTransformsBeforeInit(PlayerController localController, GameObject clone)
+    {
+        var srcPca = localController.Pca;
+        var srcAdjuster = srcPca?.PlayerBodyCustomizeAdjuster;
+        var cloneRef = clone.GetComponentInChildren<PlayerAvatarObjectReferencer>(true);
+        var cloneAnimReceiver = clone.GetComponentInChildren<PlayerAnimationReceiver>(true);
+        var cloneAvatarTransform = cloneAnimReceiver != null ? cloneAnimReceiver.transform : null;
+
+        if (cloneAvatarTransform != null)
+        {
+            cloneAvatarTransform.localPosition = Vector3.zero;
+            if (srcAdjuster != null && srcAdjuster.defaultBaseScale > 0.0001f)
+                cloneAvatarTransform.localScale = Vector3.one * srcAdjuster.defaultBaseScale;
+        }
+
+        if (cloneRef != null && srcAdjuster != null)
+        {
+            if (cloneRef.Head != null && srcAdjuster.defaultHeadScale > 0.0001f)
+                cloneRef.Head.localScale = Vector3.one * srcAdjuster.defaultHeadScale;
+
+            if (cloneRef.BreastRotateL != null)
+                cloneRef.BreastRotateL.localRotation = srcAdjuster.initBreastRotateL;
+
+            if (cloneRef.BreastRotateR != null)
+                cloneRef.BreastRotateR.localRotation = srcAdjuster.initBreastRotateR;
+        }
+    }
+
+    private static void CopyUnscaledBaselinesToPuppet(PlayerController localController, PlayerClassAccessor puppetPca)
+    {
+        var srcPca = localController.Pca;
+        if (srcPca == null || puppetPca == null)
+            return;
+
+        var srcAdjuster = srcPca.PlayerBodyCustomizeAdjuster;
+        var dstAdjuster = puppetPca.PlayerBodyCustomizeAdjuster;
+        if (srcAdjuster != null && dstAdjuster != null)
+        {
+            dstAdjuster.defaultBaseScale = srcAdjuster.defaultBaseScale;
+            dstAdjuster.defaultHeadScale = srcAdjuster.defaultHeadScale;
+            dstAdjuster.initBreastRotateL = srcAdjuster.initBreastRotateL;
+            dstAdjuster.initBreastRotateR = srcAdjuster.initBreastRotateR;
+        }
+
+        var srcToe = srcPca.PlayerToeHeelController;
+        var dstToe = puppetPca.PlayerToeHeelController;
+        if (srcToe != null && dstToe != null)
+        {
+            dstToe.initToeRotateXL = srcToe.initToeRotateXL;
+            dstToe.initToeRotateXR = srcToe.initToeRotateXR;
+        }
     }
 }

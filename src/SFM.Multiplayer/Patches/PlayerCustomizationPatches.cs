@@ -169,6 +169,36 @@ public static class PlayerCustomizationPatches
         }
     }
 
+    private static void SyncLocalEquipment(bool isLocalOwner, string hookName)
+    {
+        try
+        {
+            if (PuppetAvatarController.IsApplyingPuppetState || !isLocalOwner)
+                return;
+
+            PlayerSyncManager.SendLocalEquipment();
+        }
+        catch (Exception ex)
+        {
+            Plugin.Log.LogError($"[PlayerCustomizationPatches] Error in {hookName}: {ex}");
+        }
+    }
+
+    [HarmonyPatch(typeof(PlayerCostumeController), nameof(PlayerCostumeController.OnChangeCostume))]
+    [HarmonyPostfix]
+    public static void OnChangeCostume_Postfix(PlayerCostumeController __instance)
+        => SyncLocalEquipment(PlayerController.Instance?.Pca?.PlayerCostumeController == __instance, nameof(OnChangeCostume_Postfix));
+
+    [HarmonyPatch(typeof(PlayerCostumeController), nameof(PlayerCostumeController.SetupCostumeFromGameState))]
+    [HarmonyPostfix]
+    public static void SetupCostumeFromGameState_Postfix(PlayerCostumeController __instance)
+        => SyncLocalEquipment(PlayerController.Instance?.Pca?.PlayerCostumeController == __instance, nameof(SetupCostumeFromGameState_Postfix));
+
+    [HarmonyPatch(typeof(PlayerShoesController), nameof(PlayerShoesController.ChangeCurrentShoes))]
+    [HarmonyPostfix]
+    public static void ChangeCurrentShoes_Postfix(PlayerShoesController __instance)
+        => SyncLocalEquipment(PlayerController.Instance?.Pca?.PlayerShoesController == __instance, nameof(ChangeCurrentShoes_Postfix));
+
     [HarmonyPatch(typeof(PlayerAdultGoodsController), nameof(PlayerAdultGoodsController.ChangeAdultGoods))]
     [HarmonyPostfix]
     public static void ChangeAdultGoods_Postfix(PlayerAdultGoodsController __instance)

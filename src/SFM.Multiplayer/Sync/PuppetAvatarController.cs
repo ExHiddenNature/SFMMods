@@ -52,6 +52,8 @@ public class PuppetAvatarController : MonoBehaviour
     private float _targetBodyPaintAlpha = -1f;
     private float _lastBodyPaintRemainTime;
     private bool _isBodyPaintReusable;
+    private bool _hasAppliedEquipment;
+    private bool _needsActiveVisualRefresh;
     private readonly HashSet<string> _loggedVisualErrors = new();
 
     public bool IsAlive => this != null && !_isDestroyed;
@@ -147,7 +149,31 @@ public class PuppetAvatarController : MonoBehaviour
             }
         }
 
+        if (becameVisible && _needsActiveVisualRefresh)
+            RefreshPendingActiveVisualsIfNeeded();
+
         return becameVisible;
+    }
+
+    public void RefreshPendingActiveVisualsIfNeeded()
+    {
+        var go = SafeGameObject;
+        if (go == null || !go.activeInHierarchy || Pca == null || !_needsActiveVisualRefresh)
+            return;
+
+        _needsActiveVisualRefresh = false;
+        WithPuppetContext(() =>
+        {
+            PuppetStripper.ExecuteWithEventIsolation(() =>
+            {
+                Pca.PlayerBodyCustomizeAdjuster?.OnChangeCostumeCosplayEvent(null);
+                RefreshVisualBehavioursForEquipment();
+                Pca.PlayerToeHeelController?.OnLateUpdate();
+                Pca.PlayerBodyCustomizeAdjuster?.OnLateUpdate();
+                UpdatePuppetAvatarOffset();
+                RefreshVisualLayers();
+            });
+        });
     }
 
     public void Update()
@@ -228,12 +254,52 @@ public class PuppetAvatarController : MonoBehaviour
 
                 if (_isActiveFutanari && Pca.PlayerState?.CurrentAction != null)
                     Pca.FutanariController?.OnLateUpdate();
+
+                UpdatePuppetAvatarOffset();
             }
             catch (Exception ex)
             {
                 LogLateErrorOnce(ex);
             }
         });
+    }
+
+    /// <summary>
+    /// Runs PlayerAvatarOffsetManager.OnLateUpdate for heels, leg/height, and crouch offsets
+    /// while isolating local SexManager.Offset and preventing CameraTarget.parent drift.
+    /// </summary>
+    private void UpdatePuppetAvatarOffset()
+    {
+        var offsetManager = Pca?.PlayerAvatarOffsetManager;
+        if (offsetManager == null)
+            return;
+
+        var camTarget = Pca?.PlayerAvatarObjectReferencer?.CameraTarget;
+        var camParent = camTarget != null ? camTarget.parent : null;
+        bool restoreCamParent = camParent != null && camParent != Pca?.AvatorTransform;
+        Vector3 savedCamParentPos = restoreCamParent ? camParent!.position : Vector3.zero;
+
+        var sexMgr = SexManager.Instance;
+        Vector3 savedSexOffset = Vector3.zero;
+        bool restoreSexOffset = sexMgr != null;
+        if (restoreSexOffset)
+        {
+            savedSexOffset = sexMgr!.Offset;
+            sexMgr.Offset = Vector3.zero;
+        }
+
+        try
+        {
+            offsetManager.OnLateUpdate();
+        }
+        finally
+        {
+            if (restoreSexOffset && sexMgr != null)
+                sexMgr.Offset = savedSexOffset;
+
+            if (restoreCamParent && camParent != null)
+                camParent.position = savedCamParentPos;
+        }
     }
 
     public void ApplyContinuousAnimation(PacketPlayerAnimationContinuous packet)
@@ -494,7 +560,16 @@ public class PuppetAvatarController : MonoBehaviour
                 }
 
                 targetAdjuster.OnChangeBody(null);
+                if (_hasAppliedEquipment)
+                {
+                    targetAdjuster.OnChangeCostumeCosplayEvent(null);
+                    RefreshVisualBehavioursForEquipment();
+                    if (SafeGameObject != null && !SafeGameObject.activeInHierarchy)
+                        _needsActiveVisualRefresh = true;
+                    Pca.PlayerToeHeelController?.OnLateUpdate();
+                }
                 targetAdjuster.OnLateUpdate();
+                UpdatePuppetAvatarOffset();
                 Pca.PlayerFaceController?.OnChangeBody(null);
                 if (_puppetStateData != null && _bodyPaintState != BodyPaintController.State.NoActiveNoMaterial && _lastBodyPaintRemainTime <= 0f)
                     _puppetStateData.PlayerRemainBodyPaintTime = 0.001f;
@@ -710,7 +785,14 @@ public class PuppetAvatarController : MonoBehaviour
                 if (!packet.IsActiveFutanari && Pca.PlayerAvatarObjectReferencer?.FutanariRoot != null)
                     Pca.PlayerAvatarObjectReferencer.FutanariRoot.localScale = Vector3.zero;
 
+                _hasAppliedEquipment = true;
+                var go = SafeGameObject;
+                _needsActiveVisualRefresh = go == null || !go.activeInHierarchy;
+
                 RefreshVisualBehavioursForEquipment();
+                Pca.PlayerToeHeelController?.OnLateUpdate();
+                Pca.PlayerBodyCustomizeAdjuster?.OnLateUpdate();
+                UpdatePuppetAvatarOffset();
                 RefreshVisualLayers();
             });
         });
