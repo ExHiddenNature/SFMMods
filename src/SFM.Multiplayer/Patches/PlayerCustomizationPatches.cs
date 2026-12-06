@@ -184,20 +184,10 @@ public static class PlayerCustomizationPatches
         }
     }
 
-    [HarmonyPatch(typeof(PlayerCostumeController), nameof(PlayerCostumeController.OnChangeCostume))]
+    [HarmonyPatch(typeof(PlayerCostumeController), nameof(PlayerCostumeController.SetActiveCostume))]
     [HarmonyPostfix]
-    public static void OnChangeCostume_Postfix(PlayerCostumeController __instance)
-        => SyncLocalEquipment(PlayerController.Instance?.Pca?.PlayerCostumeController == __instance, nameof(OnChangeCostume_Postfix));
-
-    [HarmonyPatch(typeof(PlayerCostumeController), nameof(PlayerCostumeController.SetupCostumeFromGameState))]
-    [HarmonyPostfix]
-    public static void SetupCostumeFromGameState_Postfix(PlayerCostumeController __instance)
-        => SyncLocalEquipment(PlayerController.Instance?.Pca?.PlayerCostumeController == __instance, nameof(SetupCostumeFromGameState_Postfix));
-
-    [HarmonyPatch(typeof(PlayerShoesController), nameof(PlayerShoesController.ChangeCurrentShoes))]
-    [HarmonyPostfix]
-    public static void ChangeCurrentShoes_Postfix(PlayerShoesController __instance)
-        => SyncLocalEquipment(PlayerController.Instance?.Pca?.PlayerShoesController == __instance, nameof(ChangeCurrentShoes_Postfix));
+    public static void SetActiveCostume_Postfix(PlayerCostumeController __instance)
+        => SyncLocalEquipment(PlayerController.Instance?.Pca?.PlayerCostumeController == __instance, nameof(SetActiveCostume_Postfix));
 
     [HarmonyPatch(typeof(PlayerAdultGoodsController), nameof(PlayerAdultGoodsController.ChangeAdultGoods))]
     [HarmonyPostfix]
