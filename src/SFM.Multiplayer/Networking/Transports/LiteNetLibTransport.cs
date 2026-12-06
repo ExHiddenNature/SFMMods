@@ -134,6 +134,15 @@ public class LiteNetLibTransport : INetworkTransport, INetEventListener
         return _localIdCounter++;
     }
 
+    public string? GetPeerIdentifier(ulong peerId)
+    {
+        if (!_peerToNetMap.TryGetValue(peerId, out var netPeer))
+            return null;
+
+        var address = netPeer.Address;
+        return address.IsIPv4MappedToIPv6 ? address.MapToIPv4().ToString() : address.ToString();
+    }
+
     public void Disconnect()
     {
         if (!IsRunning)

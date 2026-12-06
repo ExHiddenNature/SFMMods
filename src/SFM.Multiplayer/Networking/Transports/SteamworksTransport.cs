@@ -295,6 +295,14 @@ public class SteamworksTransport : INetworkTransport
         return _fallbackPeerIdCounter++;
     }
 
+    public string? GetPeerIdentifier(ulong peerId)
+    {
+        if (peerId == 0 || !_peerToConnection.ContainsKey(peerId))
+            return null;
+
+        return peerId.ToString();
+    }
+
     public void Disconnect()
     {
         if (!IsRunning)

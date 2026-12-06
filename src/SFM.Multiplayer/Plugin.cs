@@ -22,6 +22,7 @@ public class Plugin : BasePlugin
 {
 	public static new ManualLogSource Log = null!;
 	public static ConfigService ConfigService = null!;
+	public static BanService BanService = null!;
 
 	public static UIBase UIBase = null!;
 	public static MultiplayerPanel Panel = null!;
@@ -34,6 +35,7 @@ public class Plugin : BasePlugin
 		Log.LogInfo($"[SFM Multiplayer] v{MyPluginInfo.PLUGIN_VERSION} initializing...");
 
 		ConfigService = new ConfigService();
+		BanService = new BanService();
 
 		if (ConfigService.IsFirstRun)
 		{

@@ -5,6 +5,7 @@ using System.Reflection;
 using System.Threading.Tasks;
 using SFM.Multiplayer.Core;
 using SFM.Multiplayer.Networking;
+using SFM.Multiplayer.Networking.Serialization.Packets;
 using Steamworks;
 using UnityEngine;
 using UnityEngine.UI;
@@ -409,9 +410,17 @@ public class SteamFriendsView : ICellPoolDataSource<SteamFriendsView.FriendCell>
 			string connectString = $"{SteamworksTransport.ConnectPrefix}{NetworkManager.HostPeerId}";
 			bool invited = friend.InviteToGame(connectString);
 			if (invited)
+			{
 				Plugin.Log.LogInfo($"[SteamFriendsView] Sent game invite to '{friend.Name}' ({steamId}) with '{connectString}'.");
+				if (NetworkManager.IsHost)
+					NetworkManager.AllowSteamPlayer(steamId);
+				else
+					new PacketSteamInviteNotify { InvitedSteamId = steamId }.Send();
+			}
 			else
+			{
 				Plugin.Log.LogWarning($"[SteamFriendsView] InviteUserToGame returned false for '{friend.Name}' ({steamId}).");
+			}
 
 			_inviteCooldownUntil[steamId] = Time.unscaledTime + InviteCooldownSeconds;
 			UpdateVisibleInviteButtons();

@@ -29,6 +29,8 @@ public class ConnectTab
 	private bool _useSteam = true;
 #endif
 	private string _portInput = "7777";
+	private string _hostPasswordInput = "";
+	private string _joinPasswordInput = "";
 
 	private bool IsInGame => PlayerController.Instance != null && InGameManager.Instance?.CurrentStageController != null;
 
@@ -46,13 +48,15 @@ public class ConnectTab
 	// Disconnected View Controls
 	private GameObject _disconnectedView = null!;
 	private GameObject _steamHostRow = null!;
-	private GameObject _directIpHostRow = null!;
+	private GameObject _directIpHostContainer = null!;
 	private ButtonRef _hostSteamBtn = null!;
 	private InputFieldRef _portInputField = null!;
+	private InputFieldRef _hostPasswordField = null!;
 	private ButtonRef _hostDirectBtn = null!;
 	private GameObject _steamJoinInfoBox = null!;
 	private GameObject _directJoinContainer = null!;
 	private InputFieldRef _targetInputField = null!;
+	private InputFieldRef _joinPasswordField = null!;
 	private ButtonRef _joinBtn = null!;
 
 	// Connected View Controls
@@ -69,6 +73,7 @@ public class ConnectTab
 	private SteamFriendsView _steamFriendsView = null!;
 	private bool _isShowingFriends;
 	private string? _pendingInviteWarning;
+	private string? _pendingNetworkError;
 
 	private float _updateTimer;
 	private bool? _lastInGame;
@@ -140,6 +145,7 @@ public class ConnectTab
 		dismissInviteBtn.OnClick += () =>
 		{
 			_pendingInviteWarning = null;
+			_pendingNetworkError = null;
 			Refresh();
 		};
 		_inviteWarningBox.SetActive(false);
@@ -161,6 +167,12 @@ public class ConnectTab
 		SteamworksTransport.OnInviteIgnoredNotInGame += senderName =>
 		{
 			_pendingInviteWarning = $"<color=#FCA5A5>Ignored Steam invite from <b>{senderName}</b>: load a game save first, then ask for a new invite.</color>";
+			Refresh();
+		};
+
+		NetworkManager.OnJoinRejected += reason =>
+		{
+			_pendingNetworkError = $"<color=#FCA5A5>{reason}</color>";
 			Refresh();
 		};
 
@@ -201,21 +213,26 @@ public class ConnectTab
 		UIFactory.SetLayoutElement(_hostSteamBtn.Component.gameObject, minHeight: 30, flexibleWidth: 9999);
 		_hostSteamBtn.OnClick += OnHostSteamClicked;
 
-		// Direct IP Host Row
-		_directIpHostRow = UIFactory.CreateHorizontalGroup(_disconnectedView, "DirectIpHostRow", false, false, true, true, 6, new Vector4(0, 0, 0, 0), Color.clear);
-		UIFactory.SetLayoutElement(_directIpHostRow, minHeight: 32, flexibleWidth: 9999);
+		// Direct IP Host Container (Port + Optional Password)
+		_directIpHostContainer = UIFactory.CreateVerticalGroup(_disconnectedView, "DirectIpHostContainer", true, true, true, true, 6, new Vector4(0, 0, 0, 0), Color.clear);
+		UIFactory.SetLayoutElement(_directIpHostContainer, flexibleWidth: 9999);
 
-		var portLabel = UIFactory.CreateLabel(_directIpHostRow, "PortLabel", "Port:", TextAnchor.MiddleLeft, Color.white, true, 12);
+		var directIpHostRow = UIFactory.CreateHorizontalGroup(_directIpHostContainer, "DirectIpHostRow", false, false, true, true, 6, new Vector4(0, 0, 0, 0), Color.clear);
+		UIFactory.SetLayoutElement(directIpHostRow, minHeight: 32, flexibleWidth: 9999);
+
+		var portLabel = UIFactory.CreateLabel(directIpHostRow, "PortLabel", "Port:", TextAnchor.MiddleLeft, Color.white, true, 12);
 		UIFactory.SetLayoutElement(portLabel.gameObject, minWidth: 35, flexibleWidth: 0);
 
-		_portInputField = UIFactory.CreateInputField(_directIpHostRow, "PortInput", "7777");
+		_portInputField = UIFactory.CreateInputField(directIpHostRow, "PortInput", "7777");
 		UIFactory.SetLayoutElement(_portInputField.Component.gameObject, minWidth: 70, minHeight: 28, flexibleWidth: 0);
 		_portInputField.Text = _portInput;
 		_portInputField.OnValueChanged += (val) => _portInput = val ?? "7777";
 
-		_hostDirectBtn = UIFactory.CreateButton(_directIpHostRow, "HostDirectBtn", "Host Direct IP", UIHelpers.ButtonNormalColor);
+		_hostDirectBtn = UIFactory.CreateButton(directIpHostRow, "HostDirectBtn", "Host Direct IP", UIHelpers.ButtonNormalColor);
 		UIFactory.SetLayoutElement(_hostDirectBtn.Component.gameObject, minHeight: 30, flexibleWidth: 1);
 		_hostDirectBtn.OnClick += OnHostDirectClicked;
+
+		_hostPasswordField = CreatePasswordRow(_directIpHostContainer, "HostPasswordRow", "Optional password...", val => _hostPasswordInput = val);
 
 		// Join Game Section
 		var joinHeader = UIFactory.CreateLabel(_disconnectedView, "JoinHeader", "<b>Join Game:</b>", TextAnchor.MiddleLeft, Color.white, true, 13);
@@ -241,9 +258,39 @@ public class ConnectTab
 		_targetInputField.Text = _targetInput;
 		_targetInputField.OnValueChanged += (val) => _targetInput = val ?? "";
 
+		_joinPasswordField = CreatePasswordRow(_directJoinContainer, "JoinPasswordRow", "Password (if required)...", val => _joinPasswordInput = val);
+
 		_joinBtn = UIFactory.CreateButton(_directJoinContainer, "JoinBtn", "Connect to Host", UIHelpers.ButtonHighlightColor);
 		UIFactory.SetLayoutElement(_joinBtn.Component.gameObject, minHeight: 32, flexibleWidth: 9999);
 		_joinBtn.OnClick += OnJoinClicked;
+	}
+
+	private static InputFieldRef CreatePasswordRow(GameObject parent, string rowName, string placeholder, Action<string> onValueChanged)
+	{
+		var row = UIFactory.CreateHorizontalGroup(parent, rowName, false, false, true, true, 6, new Vector4(0, 0, 0, 0), Color.clear);
+		UIFactory.SetLayoutElement(row, minHeight: 30, flexibleWidth: 9999);
+
+		var label = UIFactory.CreateLabel(row, "PasswordLabel", "Password:", TextAnchor.MiddleLeft, Color.white, true, 12);
+		UIFactory.SetLayoutElement(label.gameObject, minWidth: 65, flexibleWidth: 0);
+
+		var input = UIFactory.CreateInputField(row, "PasswordInput", placeholder);
+		UIFactory.SetLayoutElement(input.Component.gameObject, minHeight: 28, flexibleWidth: 1);
+		input.Component.contentType = InputField.ContentType.Password;
+		input.OnValueChanged += val => onValueChanged(val ?? string.Empty);
+
+		bool isVisible = false;
+		var toggleBtn = UIFactory.CreateButton(row, "TogglePasswordBtn", "Show", UIHelpers.ButtonNormalColor);
+		UIFactory.SetLayoutElement(toggleBtn.Component.gameObject, minWidth: 50, preferredWidth: 50, minHeight: 28, flexibleWidth: 0);
+		toggleBtn.ButtonText.fontSize = 11;
+		toggleBtn.OnClick += () =>
+		{
+			isVisible = !isVisible;
+			input.Component.contentType = isVisible ? InputField.ContentType.Standard : InputField.ContentType.Password;
+			input.Component.ForceLabelUpdate();
+			toggleBtn.ButtonText.text = isVisible ? "Hide" : "Show";
+		};
+
+		return input;
 	}
 
 	private void ConstructConnectedView()
@@ -282,7 +329,7 @@ public class ConnectTab
 		UIHelpers.SetButtonState(_directIpModeBtn, !_useSteam);
 
 		_steamHostRow.SetActive(_useSteam);
-		_directIpHostRow.SetActive(!_useSteam);
+		_directIpHostContainer.SetActive(!_useSteam);
 
 		_steamJoinInfoBox.SetActive(_useSteam);
 		_directJoinContainer.SetActive(!_useSteam);
@@ -320,6 +367,7 @@ public class ConnectTab
 			return;
 		}
 
+		_pendingNetworkError = null;
 		try
 		{
 			MainThreadDispatcher.EnqueueDelayed(() =>
@@ -345,11 +393,13 @@ public class ConnectTab
 		if (port <= 0 || port > 0xffff)
 			port = 7777;
 
+		_pendingNetworkError = null;
+		string hostPassword = _hostPasswordInput;
 		try
 		{
 			MainThreadDispatcher.EnqueueDelayed(() =>
 			{
-				NetworkManager.StartHost(new LiteNetLibTransport(), port);
+				NetworkManager.StartHost(new LiteNetLibTransport(), port, hostPassword);
 			}, 0.15f);
 		}
 		catch (Exception ex)
@@ -368,6 +418,8 @@ public class ConnectTab
 
 		var target = _targetInput?.Trim() ?? "";
 		var isSteam = _useSteam;
+		var joinPassword = _joinPasswordInput;
+		_pendingNetworkError = null;
 
 		try
 		{
@@ -382,7 +434,7 @@ public class ConnectTab
 					var parts = target.Split(':');
 					var ip = parts[0];
 					var port = parts.Length > 1 && int.TryParse(parts[1], out var p) ? p : 7777;
-					NetworkManager.Connect(new LiteNetLibTransport(), ip, port);
+					NetworkManager.Connect(new LiteNetLibTransport(), ip, port, joinPassword);
 				}
 			}, 0.15f);
 		}
@@ -440,9 +492,12 @@ public class ConnectTab
 		if (_inGameWarningBox.activeSelf == inGame)
 			_inGameWarningBox.SetActive(!inGame);
 
-		bool showInviteWarning = !string.IsNullOrEmpty(_pendingInviteWarning);
+		string? activeWarning = !string.IsNullOrEmpty(_pendingNetworkError)
+			? _pendingNetworkError
+			: _pendingInviteWarning;
+		bool showInviteWarning = !string.IsNullOrEmpty(activeWarning);
 		if (showInviteWarning)
-			_inviteWarningLabel.text = _pendingInviteWarning!;
+			_inviteWarningLabel.text = activeWarning!;
 		if (_inviteWarningBox.activeSelf != showInviteWarning)
 			_inviteWarningBox.SetActive(showInviteWarning);
 
@@ -468,7 +523,7 @@ public class ConnectTab
 
 		_peersHeaderLabel.text = $"<b>Connected Players ({NetworkManager.Peers.Count}):</b>";
 
-		string peersSummary = $"{NetworkManager.Peers.Count}:" + (NetworkManager.Peers != null
+		string peersSummary = $"{NetworkManager.IsHost}:{NetworkManager.Peers.Count}:" + (NetworkManager.Peers != null
 			? string.Join(";", NetworkManager.Peers.Select(p => $"{p.Key}_{p.Value.PlayerName}_{p.Value.CurrentStage}"))
 			: "");
 
@@ -492,6 +547,15 @@ public class ConnectTab
 
 					var peerLabel = UIFactory.CreateLabel(row, "PeerInfo", $"• <b>{peer.PlayerName}</b>{isLocal} [{peer.CurrentStage}] (ID: {peerId})", TextAnchor.MiddleLeft, Color.white, true, 12);
 					UIFactory.SetLayoutElement(peerLabel.gameObject, flexibleWidth: 9999);
+
+					if (NetworkManager.IsHost && !peer.IsLocal)
+					{
+						var banBtn = UIFactory.CreateButton(row, $"BanBtn_{peerId}", "Ban", UIHelpers.DangerRed);
+						UIFactory.SetLayoutElement(banBtn.Component.gameObject, minWidth: 52, preferredWidth: 52, minHeight: 22, flexibleWidth: 0);
+						banBtn.ButtonText.fontSize = 11;
+						ulong targetPeerId = peerId;
+						banBtn.OnClick += () => NetworkManager.BanPeer(targetPeerId);
+					}
 				}
 			}
 		}

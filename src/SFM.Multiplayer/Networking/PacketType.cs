@@ -13,6 +13,8 @@ public enum PacketType : ushort
     PeerLeft = 4, // Host notifies clients of a peer disconnection
     PeerStageChanged = 5, // Sent when any peer transitions to another stage
     PeerNameChanged = 6, // Sent when a peer updates their display name
+    SteamInviteNotify = 7, // Client notifies host of an invited Steam friend
+    PeerKicked = 8, // Host notifies client of kick/ban reason before disconnecting
 
     // 100 - 199 Player State (Clothing, Body Proportions, Toys, etc)
     PlayerCustomizationSync = 100,

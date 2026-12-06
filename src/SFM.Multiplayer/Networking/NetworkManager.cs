@@ -1,6 +1,9 @@
 using ExposureUnnoticed2.Master.Stage;
+using ExposureUnnoticed2.ObjectUI.InGame.MessagePanel;
 using ExposureUnnoticed2.ObjectUI.SystemMenu;
+using ExposureUnnoticed2.Scripts.Base;
 using ExposureUnnoticed2.Scripts.InGame;
+using ExposureUnnoticed2.Scripts.Sound;
 using SFM.Multiplayer.Attributes;
 using SFM.Multiplayer.Core;
 using SFM.Multiplayer.Networking.Serialization;
@@ -19,6 +22,7 @@ namespace SFM.Multiplayer.Networking;
 public class NetworkPeer
 {
     public ulong PeerId { get; set; }
+    public string? Identifier { get; set; }
     public string PlayerName { get; set; } = null!;
     public StageType CurrentStage { get; set; } = StageType.None;
     public bool HasStageSequence { get; set; }
@@ -48,6 +52,11 @@ public static class NetworkManager
     public static StageType LocalStage => InGameManager.Instance?.CurrentStageController?.StageType ?? StageType.None;
 
     private static bool _isDisconnecting;
+    private static string _hostPassword = string.Empty;
+    private static string _pendingPassword = string.Empty;
+    private static readonly HashSet<ulong> _allowedSteamPeers = new();
+
+    public static event Action<string>? OnJoinRejected;
     private static readonly Dictionary<PacketTarget, Dictionary<PacketType, Func<BinaryReader, BasePacket>>> _packets = new();
     private static readonly Dictionary<PacketType, PacketChannel> _packetChannels = new();
     private static readonly Dictionary<(PacketTarget, PacketType), List<(PacketFlags, Action<ulong, BasePacket>)>> _listeners = new();
@@ -231,9 +240,11 @@ public static class NetworkManager
         Transport.OnDataReceived += HandleDataReceived;
     }
 
-    public static bool StartHost(INetworkTransport transport, int port = 7777)
+    public static bool StartHost(INetworkTransport transport, int port = 7777, string? password = null)
     {
         Disconnect();
+        _hostPassword = transport is LiteNetLibTransport ? (password ?? string.Empty) : string.Empty;
+        _allowedSteamPeers.Clear();
         SetupTransport(transport);
         if (transport.StartHost(port))
         {
@@ -256,11 +267,12 @@ public static class NetworkManager
         return false;
     }
 
-    public static bool Connect(INetworkTransport transport, string targetAddressOrSteamId, int port = 7777)
+    public static bool Connect(INetworkTransport transport, string targetAddressOrSteamId, int port = 7777, string? password = null)
     {
         Disconnect();
         LocalPeerId = 0;
         HostPeerId = 0;
+        _pendingPassword = transport is LiteNetLibTransport ? (password ?? string.Empty) : string.Empty;
         SetupTransport(transport);
         if (transport.Connect(targetAddressOrSteamId, port))
             return true;
@@ -289,6 +301,9 @@ public static class NetworkManager
             LocalPeerId = 0;
             HostPeerId = 0;
             LocalStageSequence = 0;
+            _hostPassword = string.Empty;
+            _pendingPassword = string.Empty;
+            _allowedSteamPeers.Clear();
             Peers.Clear();
             PlayerSyncManager.ClearPendingCustomization();
             StageOwnershipManager.ClearAll();
@@ -320,6 +335,7 @@ public static class NetworkManager
                 Version = SemVerPacker.ToUInt32(MyPluginInfo.PLUGIN_VERSION),
                 PlayerName = LocalPlayerName,
                 CurrentStage = LocalStage,
+                Password = Transport is LiteNetLibTransport ? _pendingPassword : string.Empty,
             }.Send();
         }
     }
@@ -328,7 +344,8 @@ public static class NetworkManager
     {
         Plugin.Log.LogInfo($"[NetworkManager] Peer {peerId} disconnected. Reason: {reason}");
         StageType oldStage = StageType.None;
-        if (Peers.TryGetValue(peerId, out var peer))
+        bool wasKnownPeer = Peers.TryGetValue(peerId, out var peer);
+        if (wasKnownPeer && peer != null)
         {
             oldStage = peer.CurrentStage;
             Peers.Remove(peerId);
@@ -339,16 +356,20 @@ public static class NetworkManager
 
         if (IsHost)
         {
-            StageOwnershipManager.HostOnPeerLeft(peerId, oldStage);
-            new PacketPeerLeft
+            if (wasKnownPeer)
             {
-                PeerId = peerId,
-                Reason = reason,
-            }.Send();
+                StageOwnershipManager.HostOnPeerLeft(peerId, oldStage);
+                new PacketPeerLeft
+                {
+                    PeerId = peerId,
+                    Reason = reason,
+                }.Send();
+            }
         }
         else if (!IsHandshakeComplete || peerId == HostPeerId)
         {
             // Host disconnected or connection failed before handshake completed
+            ShowErrorMessage($"Disconnected: {reason}");
             Disconnect();
         }
     }
@@ -537,6 +558,114 @@ public static class NetworkManager
         }
     }
 
+    internal static void ShowErrorMessage(string message)
+    {
+        if (string.IsNullOrWhiteSpace(message))
+            return;
+
+        OnJoinRejected?.Invoke(message);
+
+        if (MessagePanelView.Instance == null || UiSoundPlayer.Instance == null || GameState.OptionData == null)
+            return;
+
+        try
+        {
+            MessagePanelView.AddMessage(message, MessagePanelView.MessageType.Caution);
+        }
+        catch
+        {
+            // Ignore transient UI state during scene transitions
+        }
+    }
+
+    public static void AllowSteamPlayer(ulong steamId)
+    {
+        if (!IsHost || Transport is not SteamworksTransport || steamId == 0 || steamId == LocalPeerId)
+            return;
+
+        if (Plugin.BanService.IsBanned(steamId.ToString()))
+        {
+            Plugin.Log.LogWarning($"[NetworkManager] Ignoring Steam invite allowlist for banned SteamID {steamId}.");
+            return;
+        }
+
+        if (_allowedSteamPeers.Add(steamId))
+            Plugin.Log.LogInfo($"[NetworkManager] Added SteamID {steamId} to allowed players list.");
+    }
+
+    public static void BanPeer(ulong peerId)
+    {
+        if (!IsHost || peerId == LocalPeerId || !Peers.TryGetValue(peerId, out var peer))
+            return;
+
+        string? identifier = !string.IsNullOrEmpty(peer.Identifier)
+            ? peer.Identifier
+            : Transport?.GetPeerIdentifier(peerId);
+
+        if (!string.IsNullOrEmpty(identifier))
+            Plugin.BanService.Ban(identifier, peer.PlayerName);
+        else
+            Plugin.Log.LogWarning($"[NetworkManager] Could not resolve identifier for peer {peerId} ('{peer.PlayerName}') during ban.");
+
+        if (Transport is SteamworksTransport)
+            _allowedSteamPeers.Remove(peerId);
+
+        const string banReason = "You have been banned by the host.";
+        new PacketPeerKicked
+        {
+            Reason = banReason,
+        }.Send(peerId);
+
+        StageType oldStage = peer.CurrentStage;
+        Peers.Remove(peerId);
+        RemotePlayerManager.OnPeerRemoved(peerId);
+        AmbientSyncManager.OnPeerLeftCurrentStage(peerId);
+        NpcDetectionSyncManager.OnPeerLeftCurrentStage(peerId);
+        StageOwnershipManager.HostOnPeerLeft(peerId, oldStage);
+
+        new PacketPeerLeft
+        {
+            PeerId = peerId,
+            Reason = "Banned by host",
+        }.Send();
+
+        Plugin.Log.LogInfo($"[NetworkManager] Banned peer {peerId} ('{peer.PlayerName}', Identifier={identifier ?? "unknown"}).");
+
+        MainThreadDispatcher.EnqueueDelayed(() =>
+        {
+            Transport?.DisconnectPeer(peerId, "Banned by host");
+        }, 0.15f);
+    }
+
+    private static void RejectJoinRequest(ulong senderPeerId, string rejectReason, string disconnectReason)
+    {
+        new PacketClientJoinResponse
+        {
+            AssignedPeerId = 0,
+            RejectReason = rejectReason,
+        }.Send(senderPeerId);
+
+        MainThreadDispatcher.EnqueueDelayed(() =>
+        {
+            if (IsHost && !Peers.ContainsKey(senderPeerId))
+                Transport?.DisconnectPeer(senderPeerId, disconnectReason);
+        }, 0.2f);
+    }
+
+    [PacketListener(PacketTarget.Host, PacketFlags.None)]
+    private static void HandlePacketSteamInviteNotify(ulong senderPeerId, PacketSteamInviteNotify packet)
+    {
+        AllowSteamPlayer(packet.InvitedSteamId);
+    }
+
+    [PacketListener(PacketTarget.Client, PacketFlags.None)]
+    private static void HandlePacketPeerKicked(ulong senderPeerId, PacketPeerKicked packet)
+    {
+        Plugin.Log.LogWarning($"[NetworkManager] Kicked by host: {packet.Reason}");
+        ShowErrorMessage(packet.Reason);
+        Disconnect();
+    }
+
     [PacketListener(PacketTarget.Host, PacketFlags.Connectionless)]
     private static void HandlePacketClientJoinRequest(ulong senderPeerId, PacketClientJoinRequest packet)
     {
@@ -547,11 +676,31 @@ public static class NetworkManager
         {
             string clientVer = SemVerPacker.ToSemVer(packet.Version);
             Plugin.Log.LogWarning($"[NetworkManager] Rejecting client {senderPeerId} due to version mismatch (Client: {clientVer}, Host: {MyPluginInfo.PLUGIN_VERSION})");
-            new PacketClientJoinResponse
-            {
-                AssignedPeerId = 0,
-                RejectReason = $"Version mismatch: Client is {clientVer}, Host is {MyPluginInfo.PLUGIN_VERSION}",
-            }.Send(senderPeerId);
+            RejectJoinRequest(senderPeerId, $"Version mismatch: Client is {clientVer}, Host is {MyPluginInfo.PLUGIN_VERSION}", "Version mismatch");
+            return;
+        }
+
+        string? peerIdentifier = Transport?.GetPeerIdentifier(senderPeerId);
+        if (Plugin.BanService.IsBanned(peerIdentifier))
+        {
+            Plugin.Log.LogWarning($"[NetworkManager] Rejecting banned client {senderPeerId} ('{packet.PlayerName}', Identifier={peerIdentifier})");
+            RejectJoinRequest(senderPeerId, "You are banned from this session.", "Banned");
+            return;
+        }
+
+        if (Transport is SteamworksTransport && !_allowedSteamPeers.Contains(senderPeerId))
+        {
+            Plugin.Log.LogWarning($"[NetworkManager] Rejecting uninvited Steam client {senderPeerId} ('{packet.PlayerName}')");
+            RejectJoinRequest(senderPeerId, "You must be invited to join this Steam session.", "Not invited");
+            return;
+        }
+
+        if (Transport is LiteNetLibTransport
+            && !string.IsNullOrEmpty(_hostPassword)
+            && !string.Equals(packet.Password, _hostPassword, StringComparison.Ordinal))
+        {
+            Plugin.Log.LogWarning($"[NetworkManager] Rejecting client {senderPeerId} ('{packet.PlayerName}') due to incorrect password.");
+            RejectJoinRequest(senderPeerId, "Incorrect password.", "Incorrect password");
             return;
         }
 
@@ -585,6 +734,7 @@ public static class NetworkManager
         var newPeer = new NetworkPeer
         {
             PeerId = assignedPeerId,
+            Identifier = peerIdentifier,
             PlayerName = packet.PlayerName,
             CurrentStage = packet.CurrentStage,
         };
@@ -648,6 +798,7 @@ public static class NetworkManager
         if (!packet.Accepted)
         {
             Plugin.Log.LogError($"[NetworkManager] Join rejected by host: {packet.RejectReason}");
+            ShowErrorMessage(packet.RejectReason);
             Disconnect();
             return;
         }

@@ -11,12 +11,14 @@ public class PacketClientJoinRequest : BasePacket
     public uint Version;
     public string PlayerName = string.Empty;
     public StageType CurrentStage;
+    public string Password = string.Empty;
 
     public override void Serialize(BinaryWriter writer)
     {
         writer.Write(Version);
         writer.Write(PlayerName);
         writer.Write((byte)CurrentStage);
+        writer.Write(Password);
     }
 
     public static PacketClientJoinRequest Deserialize(BinaryReader reader)
@@ -26,6 +28,7 @@ public class PacketClientJoinRequest : BasePacket
             Version = reader.ReadUInt32(),
             PlayerName = reader.ReadString(),
             CurrentStage = (StageType)reader.ReadByte(),
+            Password = reader.ReadString(),
         };
     }
 }
@@ -194,6 +197,44 @@ public class PacketPeerNameChanged : BasePacket, IPlayerPacket
         {
             PeerId = reader.ReadUInt64(),
             PlayerName = reader.ReadString(),
+        };
+    }
+}
+
+[Packet(PacketType.SteamInviteNotify, PacketChannel.Reliable, PacketTarget.Host)]
+public class PacketSteamInviteNotify : BasePacket
+{
+    public ulong InvitedSteamId;
+
+    public override void Serialize(BinaryWriter writer)
+    {
+        writer.Write(InvitedSteamId);
+    }
+
+    public static PacketSteamInviteNotify Deserialize(BinaryReader reader)
+    {
+        return new PacketSteamInviteNotify
+        {
+            InvitedSteamId = reader.ReadUInt64(),
+        };
+    }
+}
+
+[Packet(PacketType.PeerKicked, PacketChannel.Reliable, PacketTarget.Client)]
+public class PacketPeerKicked : BasePacket
+{
+    public string Reason = string.Empty;
+
+    public override void Serialize(BinaryWriter writer)
+    {
+        writer.Write(Reason);
+    }
+
+    public static PacketPeerKicked Deserialize(BinaryReader reader)
+    {
+        return new PacketPeerKicked
+        {
+            Reason = reader.ReadString(),
         };
     }
 }
