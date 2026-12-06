@@ -712,6 +712,27 @@ public static class PuppetStripper
 
         if (cloneRef != null && srcAdjuster != null)
         {
+            ResetTransformScaleIfPresent(cloneRef.Hip);
+            ResetTransformScaleIfPresent(cloneRef.ButtL);
+            ResetTransformScaleIfPresent(cloneRef.ButtR);
+            ResetTransformScaleIfPresent(cloneRef.LegL);
+            ResetTransformScaleIfPresent(cloneRef.LegR);
+            ResetTransformScaleIfPresent(cloneRef.LowerLegL);
+            ResetTransformScaleIfPresent(cloneRef.LowerLegR);
+            ResetTransformScaleIfPresent(cloneRef.FootL);
+            ResetTransformScaleIfPresent(cloneRef.FootR);
+            ResetTransformScaleIfPresent(cloneRef.ToeL);
+            ResetTransformScaleIfPresent(cloneRef.ToeR);
+            ResetTransformScaleIfPresent(cloneRef.Spine);
+            ResetTransformScaleIfPresent(cloneRef.Chest);
+            ResetTransformScaleIfPresent(cloneRef.ShoulderL);
+            ResetTransformScaleIfPresent(cloneRef.ShoulderR);
+            ResetTransformScaleIfPresent(cloneRef.UpperArmL);
+            ResetTransformScaleIfPresent(cloneRef.UpperArmR);
+            ResetTransformScaleIfPresent(cloneRef.LowerArmL);
+            ResetTransformScaleIfPresent(cloneRef.LowerArmR);
+            ResetTransformScaleIfPresent(cloneRef.Neck);
+
             if (cloneRef.Head != null && srcAdjuster.defaultHeadScale > 0.0001f)
                 cloneRef.Head.localScale = Vector3.one * srcAdjuster.defaultHeadScale;
 
@@ -721,6 +742,12 @@ public static class PuppetStripper
             if (cloneRef.BreastRotateR != null)
                 cloneRef.BreastRotateR.localRotation = srcAdjuster.initBreastRotateR;
         }
+    }
+
+    private static void ResetTransformScaleIfPresent(Transform? t)
+    {
+        if (t != null)
+            t.localScale = Vector3.one;
     }
 
     private static void CopyUnscaledBaselinesToPuppet(PlayerController localController, PlayerClassAccessor puppetPca)

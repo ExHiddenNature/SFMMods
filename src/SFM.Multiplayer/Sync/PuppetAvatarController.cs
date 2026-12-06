@@ -54,6 +54,7 @@ public class PuppetAvatarController : MonoBehaviour
     private bool _isBodyPaintReusable;
     private bool _hasAppliedEquipment;
     private bool _needsActiveVisualRefresh;
+    private string _lastLoggedEquipmentSignature = string.Empty;
     private readonly HashSet<string> _loggedVisualErrors = new();
 
     public bool IsAlive => this != null && !_isDestroyed;
@@ -693,6 +694,7 @@ public class PuppetAvatarController : MonoBehaviour
                     anim.SetLayerWeight(8, packet.IsAttachHandcuffs ? 1.0f : 0.0f);
 
                 IShoesRecord? activeShoes = null;
+                List<(string label, GameObject go)>? activatedShoeObjects = null;
 
                 if (Pca.PlayerAvatarObjectReferencer?.Costumes != null)
                 {
@@ -701,7 +703,11 @@ public class PuppetAvatarController : MonoBehaviour
                     {
                         bool active = (packet.CostumeMask & (1 << i)) != 0;
                         if (costumes[i] != null)
+                        {
                             costumes[i].SetActive(active);
+                            if (active)
+                                EnsureActivatedPartRenderersVisible(costumes[i]);
+                        }
 
                         if (active)
                         {
@@ -709,7 +715,14 @@ public class PuppetAvatarController : MonoBehaviour
                             {
                                 var rec = MCostume.Get((CostumeType)i);
                                 if (rec != null && (int)rec.CostumeCategory == 0)
+                                {
                                     activeShoes = rec.TryCast<IShoesRecord>();
+                                    if (costumes[i] != null)
+                                    {
+                                        activatedShoeObjects ??= new();
+                                        activatedShoeObjects.Add(($"Costume:{(CostumeType)i}", costumes[i]));
+                                    }
+                                }
                             }
                             catch { }
                         }
@@ -742,13 +755,17 @@ public class PuppetAvatarController : MonoBehaviour
                                 continue;
 
                             bool visible = true;
+                            bool isShoesPart = typeInt == (int)CosplayType.GeneralLeg;
                             try
                             {
                                 var partsRec = MCosplay.GetParts(uniqueId);
                                 if (partsRec != null)
                                 {
                                     if ((int)partsRec.CostumeCategory == 0)
+                                    {
                                         activeShoes = partsRec.TryCast<IShoesRecord>();
+                                        isShoesPart = true;
+                                    }
 
                                     if (partsRec.CanChangeInvisible)
                                     {
@@ -760,7 +777,22 @@ public class PuppetAvatarController : MonoBehaviour
                             }
                             catch { }
 
-                            controllers[typeInt].SetActiveParts(id, visible);
+                            var ctrl = controllers[typeInt];
+                            var partGo = GetCosplayPartGameObject(ctrl, id);
+                            if (visible && partGo != null)
+                                ActivateCosplayPartHierarchy(ctrl.transform, partGo);
+
+                            ctrl.SetActiveParts(id, visible);
+
+                            if (visible && partGo != null)
+                            {
+                                EnsureActivatedPartRenderersVisible(partGo);
+                                if (isShoesPart)
+                                {
+                                    activatedShoeObjects ??= new();
+                                    activatedShoeObjects.Add(($"Cosplay:{uniqueId}", partGo));
+                                }
+                            }
                         }
                     }
                 }
@@ -794,8 +826,111 @@ public class PuppetAvatarController : MonoBehaviour
                 Pca.PlayerBodyCustomizeAdjuster?.OnLateUpdate();
                 UpdatePuppetAvatarOffset();
                 RefreshVisualLayers();
+                LogAppliedEquipmentDiagnostics(packet, activeShoes, activatedShoeObjects);
             });
         });
+    }
+
+    private static GameObject? GetCosplayPartGameObject(CosplayController? ctrl, int id)
+    {
+        var parts = ctrl?.parts;
+        if (parts == null || id < 0 || id >= parts.Length)
+            return null;
+
+        return parts[id];
+    }
+
+    private static void ActivateCosplayPartHierarchy(Transform? ctrlTransform, GameObject? partGo)
+    {
+        if (partGo == null)
+            return;
+
+        Transform? cur = partGo.transform.parent;
+        while (cur != null)
+        {
+            if (cur == ctrlTransform)
+                break;
+
+            if (!cur.gameObject.activeSelf)
+                cur.gameObject.SetActive(true);
+
+            cur = cur.parent;
+        }
+    }
+
+    private static void EnsureActivatedPartRenderersVisible(GameObject? partGo)
+    {
+        if (partGo == null)
+            return;
+
+        foreach (var renderer in partGo.GetComponentsInChildren<Renderer>(true))
+        {
+            if (renderer == null)
+                continue;
+
+            if (!renderer.enabled)
+                renderer.enabled = true;
+
+            var smr = renderer.TryCast<SkinnedMeshRenderer>();
+            if (smr != null && !smr.updateWhenOffscreen)
+                smr.updateWhenOffscreen = true;
+        }
+    }
+
+    private void LogAppliedEquipmentDiagnostics(
+        PacketPlayerEquipment packet,
+        IShoesRecord? activeShoes,
+        List<(string label, GameObject go)>? shoeObjects)
+    {
+        string cosplayList = packet.ActiveCosplayParts != null && packet.ActiveCosplayParts.Count > 0
+            ? string.Join(",", packet.ActiveCosplayParts)
+            : "none";
+        string signature = $"{(int)packet.Clothes}:{packet.CostumeMask}:{cosplayList}:{(activeShoes != null ? "shoes" : "bare")}:{_needsActiveVisualRefresh}";
+        if (signature == _lastLoggedEquipmentSignature)
+            return;
+
+        _lastLoggedEquipmentSignature = signature;
+        string details = DescribeShoeRendererObjects(shoeObjects);
+        Plugin.Log.LogInfo(
+            $"[PuppetAvatar] Applied equipment on '{name}' (activeInHierarchy={SafeGameObject?.activeInHierarchy == true}): " +
+            $"Clothes={packet.Clothes}, CostumeMask=0x{packet.CostumeMask:X4}, ActiveCosplay=[{cosplayList}], " +
+            $"CurrentShoes={(activeShoes != null ? $"Heel={activeShoes.HeelSize:F3}" : "null")}" +
+            (string.IsNullOrEmpty(details) ? "" : $", ShoesRenderers=[{details}]"));
+    }
+
+    internal static string DescribeShoeRendererObjects(List<(string label, GameObject go)>? shoeObjects)
+    {
+        if (shoeObjects == null || shoeObjects.Count == 0)
+            return string.Empty;
+
+        var entries = new List<string>(shoeObjects.Count);
+        for (int i = 0; i < shoeObjects.Count; i++)
+        {
+            var (label, go) = shoeObjects[i];
+            if (go == null)
+                continue;
+
+            var renderers = go.GetComponentsInChildren<Renderer>(true);
+            var rSummaries = new List<string>(renderers.Length);
+            for (int r = 0; r < renderers.Length; r++)
+            {
+                var rend = renderers[r];
+                if (rend == null)
+                    continue;
+
+                var smr = rend.TryCast<SkinnedMeshRenderer>();
+                string meshInfo = smr != null
+                    ? $"smr(mesh={(smr.sharedMesh != null ? smr.sharedMesh.name : "null")},bones={smr.bones?.Length ?? 0},offscreen={smr.updateWhenOffscreen})"
+                    : "mr";
+                int matCount = rend.sharedMaterials?.Length ?? 0;
+                Vector3 size = rend.bounds.size;
+                rSummaries.Add($"{rend.name}(en={rend.enabled},actH={rend.gameObject.activeInHierarchy},layer={rend.gameObject.layer},mats={matCount},{meshInfo},bounds={size.x:F2}x{size.y:F2}x{size.z:F2})");
+            }
+
+            entries.Add($"{label}:{go.name}(self={go.activeSelf},inH={go.activeInHierarchy},[{string.Join("; ", rSummaries)}])");
+        }
+
+        return string.Join(" | ", entries);
     }
 
     internal static void DeactivateAllCosplayParts(PlayerAvatarObjectReferencer? referencer)
@@ -877,7 +1012,16 @@ public class PuppetAvatarController : MonoBehaviour
 
             var ninjaOmen = mb.TryCast<OptionApplyerNinjaOmen>();
             if (ninjaOmen != null)
+            {
                 TryInvokeVisual(() => ninjaOmen.OnChangeBody(null), "OptionApplyerNinjaOmen", mb.name);
+                continue;
+            }
+
+            var longBoots = mb.TryCast<OptionApplyerLongBoots>();
+            if (longBoots != null)
+            {
+                TryInvokeVisual(() => RefreshLongBootsBodyScale(longBoots), "OptionApplyerLongBoots", mb.name);
+            }
         }
     }
 
@@ -1025,13 +1169,31 @@ public class PuppetAvatarController : MonoBehaviour
         mb.TryCast<OptionApplyerCommonOnlyFarColor>()?.ApplyFromGameState();
         mb.TryCast<OptionApplyerCommonTextureColor>()?.ApplyFromGameState();
         mb.TryCast<OptionApplyerJumpSuit>()?.ApplyFromGameState();
-        mb.TryCast<OptionApplyerLongBoots>()?.ApplyFromGameState();
+        var longBoots = mb.TryCast<OptionApplyerLongBoots>();
+        if (longBoots != null)
+        {
+            if (longBoots.meshRenderer == null)
+                longBoots.meshRenderer = longBoots.GetComponent<SkinnedMeshRenderer>();
+            if (longBoots.meshRenderer != null)
+            {
+                longBoots.ApplyFromGameState();
+                longBoots._Awake_b__4_0();
+            }
+        }
         mb.TryCast<OptionApplyerLzJailer>()?.ApplyFromGameState();
         mb.TryCast<OptionApplyerNinja>()?.ApplyFromGameState();
         mb.TryCast<OptionApplyerNinjaOmen>()?.ApplyFromGameState();
         mb.TryCast<OptionApplyerSuitChicShirt>()?.ApplyFromGameState();
         mb.TryCast<OptionApplyerType10Shoes>()?.ApplyFromGameState();
         mb.TryCast<OptionApplyerUltimatePants>()?.ApplyFromGameState();
+    }
+
+    private static void RefreshLongBootsBodyScale(OptionApplyerLongBoots longBoots)
+    {
+        if (longBoots.meshRenderer == null)
+            longBoots.meshRenderer = longBoots.GetComponent<SkinnedMeshRenderer>();
+        if (longBoots.meshRenderer != null)
+            longBoots._Awake_b__4_0();
     }
 
     private static PlayerCustomData CreateEmptyCustomData()

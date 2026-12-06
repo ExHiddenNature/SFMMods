@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using ExposureUnnoticed2.Master.BodyPaint;
+using ExposureUnnoticed2.Master.Cosplay;
+using ExposureUnnoticed2.Master.Costume;
 using ExposureUnnoticed2.Object3D.Player.Scripts;
 using ExposureUnnoticed2.Scripts.InGame;
 using SFM.Multiplayer.Networking.Serialization.Packets;
@@ -217,6 +219,23 @@ public static class DummyPlayerManager
                     activeCosplay.Add(k);
             }
             Plugin.Log.LogInfo($"[Active Cosplay Part IDs] {string.Join(", ", activeCosplay)}");
+
+            if (s.CosplayPartsOptionDataDict != null)
+            {
+                var optLines = new List<string>();
+                for (int i = 0; i < activeCosplay.Count; i++)
+                {
+                    int uid = activeCosplay[i];
+                    if (s.CosplayPartsOptionDataDict.TryGetValue(uid, out var opt) && opt != null)
+                    {
+                        optLines.Add(
+                            $"{uid}(rgb={opt.r},{opt.g},{opt.b},shade={opt.shadeColor}," +
+                            $"mat={opt.materialIndex},b1={opt.boolOption1},b2={opt.boolOption2},inv={opt.invisible})");
+                    }
+                }
+                if (optLines.Count > 0)
+                    Plugin.Log.LogInfo($"[Active Cosplay Options] {string.Join("; ", optLines)}");
+            }
         }
 
         if (s.MAdultGoodsDict != null)
@@ -229,6 +248,67 @@ public static class DummyPlayerManager
             }
             Plugin.Log.LogInfo($"[Active Adult Goods] {string.Join(", ", activeGoods)}");
         }
+
+        var localPca = PlayerController.Instance?.Pca;
+        if (localPca != null)
+        {
+            var localShoesRec = localPca.PlayerState?.CurrentShoesRecord;
+            Plugin.Log.LogInfo($"[Local CurrentShoes] {(localShoesRec != null ? $"Heel={localShoesRec.HeelSize:F3}" : "null")}");
+            Plugin.Log.LogInfo($"[Local Shoe Renderers] {DescribeShoesOnReferencer(localPca.PlayerAvatarObjectReferencer, s)}");
+        }
+
+        PruneDeadDummies();
+        for (int i = 0; i < _dummies.Count; i++)
+        {
+            var dummy = _dummies[i];
+            var dummyPca = dummy.Pca;
+            var dummyShoesRec = dummyPca?.PlayerState?.CurrentShoesRecord;
+            Plugin.Log.LogInfo(
+                $"[Dummy #{i + 1} Shoe Renderers] CurrentShoes={(dummyShoesRec != null ? $"Heel={dummyShoesRec.HeelSize:F3}" : "null")}, " +
+                $"{DescribeShoesOnReferencer(dummyPca?.PlayerAvatarObjectReferencer, null)}");
+        }
         Plugin.Log.LogInfo("===============================================");
+    }
+
+    private static string DescribeShoesOnReferencer(PlayerAvatarObjectReferencer? referencer, GameStateData? stateData)
+    {
+        if (referencer == null)
+            return "referencer=null";
+
+        var targets = new List<(string label, GameObject go)>();
+
+        if (referencer.Costumes != null && referencer.Costumes.Length > (int)CostumeType.OriginalShoes)
+        {
+            var origShoes = referencer.Costumes[(int)CostumeType.OriginalShoes];
+            if (origShoes != null && origShoes.activeSelf)
+                targets.Add(("Costume:OriginalShoes", origShoes));
+        }
+
+        if (referencer.CosplayControllers != null)
+        {
+            int legType = (int)CosplayType.GeneralLeg;
+            for (int c = 0; c < referencer.CosplayControllers.Length; c++)
+            {
+                var ctrl = referencer.CosplayControllers[c];
+                if (ctrl == null || ctrl.parts == null)
+                    continue;
+
+                for (int p = 0; p < ctrl.parts.Length; p++)
+                {
+                    var partGo = ctrl.parts[p];
+                    if (partGo == null)
+                        continue;
+
+                    int uid = c * 10000 + p;
+                    bool isEquipped = stateData?.PlayerCosplayPartsDict != null &&
+                                      stateData.PlayerCosplayPartsDict.TryGetValue(uid, out bool active) && active;
+                    if (partGo.activeSelf || isEquipped || c == legType && partGo.activeInHierarchy)
+                        targets.Add(($"Cosplay:{uid}", partGo));
+                }
+            }
+        }
+
+        string desc = PuppetAvatarController.DescribeShoeRendererObjects(targets);
+        return string.IsNullOrEmpty(desc) ? "none" : desc;
     }
 }
