@@ -4,6 +4,7 @@ using ExposureUnnoticed2.Master.Stage;
 using ExposureUnnoticed2.Object3D.DropedCoat;
 using ExposureUnnoticed2.Object3D.IngameManager;
 using ExposureUnnoticed2.Object3D.InteractArea;
+using ExposureUnnoticed2.Object3D.ScenePlops.Elevator;
 using ExposureUnnoticed2.Scripts.InGame;
 using SFM.Multiplayer.Attributes;
 using SFM.Multiplayer.Networking;
@@ -19,6 +20,8 @@ public static class PlacedObjectSyncManager
         public StageType Stage;
         public Vector3 Position;
         public Quaternion Rotation;
+        public bool IsOnElevator;
+        public float ElevatorOffsetY;
     }
 
     // Authoritative across all stages while connected
@@ -26,6 +29,134 @@ public static class PlacedObjectSyncManager
 
     // Currently instantiated visual GameObjects in LocalStage
     private static readonly Dictionary<(ulong PeerId, DroppedItemManager.DropItemType ItemType), GameObject> _spawnedVisuals = new();
+
+    // Cached elevator-relative Y offsets for locally dropped items
+    private static readonly Dictionary<DroppedItemManager.DropItemType, float> _localElevatorOffsets = new();
+
+    private static bool TryGetElevatorBoxY(out float boxY)
+    {
+        boxY = 0f;
+        var elevators = StagePlopRegistry.Elevators;
+        for (int i = 0; i < elevators.Count; i++)
+        {
+            var el = elevators[i];
+            if (el != null && el.elevatorBox != null)
+            {
+                boxY = el.elevatorBox.transform.position.y;
+                return true;
+            }
+        }
+
+        var instance = ElevatorController.Instance;
+        if (instance != null && instance.elevatorBox != null)
+        {
+            boxY = instance.elevatorBox.transform.position.y;
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool TryGetElevatorPlacement(Vector3 worldPos, out float offsetY)
+    {
+        offsetY = 0f;
+        var elevators = StagePlopRegistry.Elevators;
+        for (int i = 0; i < elevators.Count; i++)
+        {
+            var el = elevators[i];
+            if (el == null || el.elevatorBox == null)
+                continue;
+
+            if (el.PushBounds.Contains(worldPos))
+            {
+                float delta = worldPos.y - el.elevatorBox.transform.position.y;
+                if (delta >= -0.5f && delta <= 3.5f)
+                {
+                    offsetY = delta;
+                    return true;
+                }
+            }
+        }
+
+        var instance = ElevatorController.Instance;
+        if (instance != null && instance.elevatorBox != null && instance.PushBounds.Contains(worldPos))
+        {
+            float delta = worldPos.y - instance.elevatorBox.transform.position.y;
+            if (delta >= -0.5f && delta <= 3.5f)
+            {
+                offsetY = delta;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static Vector3 ResolveWorldPosition(RemotePlacedItemState state)
+    {
+        if (state.IsOnElevator && TryGetElevatorBoxY(out float boxY))
+            return new Vector3(state.Position.x, boxY + state.ElevatorOffsetY, state.Position.z);
+
+        return state.Position;
+    }
+
+    private static PacketPlacedObjectSpawn BuildSpawnPacket(
+        DroppedItemManager.DropItemType itemType,
+        StageType stage,
+        Vector3 position,
+        Quaternion rotation)
+    {
+        bool isOnElevator = TryGetElevatorPlacement(position, out float offsetY);
+        if (isOnElevator)
+            _localElevatorOffsets[itemType] = offsetY;
+        else
+            _localElevatorOffsets.Remove(itemType);
+
+        return new PacketPlacedObjectSpawn
+        {
+            PeerId = NetworkManager.LocalPeerId,
+            ItemType = itemType,
+            Stage = stage,
+            Position = position,
+            Rotation = rotation,
+            IsOnElevator = isOnElevator,
+            ElevatorOffsetY = offsetY,
+        };
+    }
+
+    public static void SyncElevatorObjects(ElevatorController? elevator)
+    {
+        if (elevator == null || elevator.elevatorBox == null || _spawnedVisuals.Count == 0)
+            return;
+
+        var localStage = NetworkManager.LocalStage;
+        if (localStage == StageType.None)
+            return;
+
+        float boxY = elevator.elevatorBox.transform.position.y;
+        foreach (var (key, obj) in _spawnedVisuals)
+        {
+            if (obj == null)
+                continue;
+
+            if (!_remoteState.TryGetValue(key, out var state)
+                || state.Stage != localStage
+                || !state.IsOnElevator)
+            {
+                continue;
+            }
+
+            var tr = obj.transform;
+            var pos = tr.position;
+            float targetY = boxY + state.ElevatorOffsetY;
+            if (Mathf.Abs(pos.y - targetY) > 0.0001f)
+            {
+                pos.y = targetY;
+                tr.position = pos;
+                state.Position = pos;
+            }
+        }
+    }
 
     public static void SendDrop(Vector3 position, Quaternion rotation, DroppedItemManager.DropItemType itemType)
     {
@@ -40,14 +171,7 @@ public static class PlacedObjectSyncManager
         if (stage == StageType.None)
             return;
 
-        new PacketPlacedObjectSpawn
-        {
-            PeerId = NetworkManager.LocalPeerId,
-            ItemType = itemType,
-            Stage = stage,
-            Position = position,
-            Rotation = rotation,
-        }.Send();
+        BuildSpawnPacket(itemType, stage, position, rotation).Send();
     }
 
     public static void SendMovedToHome(DroppedItemManager.DropItemType itemType)
@@ -63,18 +187,13 @@ public static class PlacedObjectSyncManager
         if (data == null || !data.IsDropped)
             return;
 
-        new PacketPlacedObjectSpawn
-        {
-            PeerId = NetworkManager.LocalPeerId,
-            ItemType = itemType,
-            Stage = data.StageType,
-            Position = data.Position,
-            Rotation = data.Rotation,
-        }.Send();
+        BuildSpawnPacket(itemType, data.StageType, data.Position, data.Rotation).Send();
     }
 
     public static void SendCollect(DroppedItemManager.DropItemType itemType)
     {
+        _localElevatorOffsets.Remove(itemType);
+
         if (!NetworkManager.IsConnected || !NetworkManager.IsHandshakeComplete)
             return;
 
@@ -106,12 +225,34 @@ public static class PlacedObjectSyncManager
             {
                 if (dropData != null && dropData.IsDropped && dropData.StageType == stage)
                 {
+                    Vector3 pos = dropData.Position;
+                    bool isOnElevator = _localElevatorOffsets.TryGetValue(itemType, out float elevatorOffsetY);
+
+                    if (stage == NetworkManager.LocalStage)
+                    {
+                        var cache = DroppedItemManager.Instance?.GetCache(itemType);
+                        if (cache != null)
+                            pos = cache.transform.position;
+
+                        if (!isOnElevator && TryGetElevatorPlacement(pos, out elevatorOffsetY))
+                        {
+                            isOnElevator = true;
+                            _localElevatorOffsets[itemType] = elevatorOffsetY;
+                        }
+                        else if (isOnElevator && TryGetElevatorBoxY(out float boxY))
+                        {
+                            pos.y = boxY + elevatorOffsetY;
+                        }
+                    }
+
                     list.Add(new PlacedObjectSnapshot
                     {
                         PeerId = NetworkManager.LocalPeerId,
                         ItemType = itemType,
-                        Position = dropData.Position,
+                        Position = pos,
                         Rotation = dropData.Rotation,
+                        IsOnElevator = isOnElevator,
+                        ElevatorOffsetY = elevatorOffsetY,
                     });
                 }
             }
@@ -122,12 +263,15 @@ public static class PlacedObjectSyncManager
         {
             if (key.PeerId != targetPeerId && state.Stage == stage)
             {
+                Vector3 pos = stage == NetworkManager.LocalStage ? ResolveWorldPosition(state) : state.Position;
                 list.Add(new PlacedObjectSnapshot
                 {
                     PeerId = key.PeerId,
                     ItemType = key.ItemType,
-                    Position = state.Position,
+                    Position = pos,
                     Rotation = state.Rotation,
+                    IsOnElevator = state.IsOnElevator,
+                    ElevatorOffsetY = state.ElevatorOffsetY,
                 });
             }
         }
@@ -168,13 +312,16 @@ public static class PlacedObjectSyncManager
             if (state.Stage != localStage)
                 continue;
 
+            Vector3 resolvedPos = ResolveWorldPosition(state);
+            state.Position = resolvedPos;
+
             if (_spawnedVisuals.TryGetValue(key, out var existing) && existing != null)
             {
-                existing.transform.SetPositionAndRotation(state.Position, state.Rotation);
+                existing.transform.SetPositionAndRotation(resolvedPos, state.Rotation);
             }
             else
             {
-                SpawnVisualObject(key.PeerId, key.ItemType, state.Position, state.Rotation);
+                SpawnVisualObject(key.PeerId, key.ItemType, resolvedPos, state.Rotation);
             }
         }
     }
@@ -218,6 +365,7 @@ public static class PlacedObjectSyncManager
     {
         ClearVisuals();
         _remoteState.Clear();
+        _localElevatorOffsets.Clear();
     }
 
     private static void SpawnVisualObject(ulong peerId, DroppedItemManager.DropItemType itemType, Vector3 position, Quaternion rotation)
@@ -354,17 +502,26 @@ public static class PlacedObjectSyncManager
                 return;
 
             var key = (peerId, packet.ItemType);
-            _remoteState[key] = new RemotePlacedItemState
+            var state = new RemotePlacedItemState
             {
                 Stage = packet.Stage,
                 Position = packet.Position,
                 Rotation = packet.Rotation,
+                IsOnElevator = packet.IsOnElevator,
+                ElevatorOffsetY = packet.ElevatorOffsetY,
             };
+            _remoteState[key] = state;
 
             if (InGameManager.Instance != null && packet.Stage == NetworkManager.LocalStage && packet.Stage != StageType.None)
-                SpawnVisualObject(peerId, packet.ItemType, packet.Position, packet.Rotation);
+            {
+                Vector3 spawnPos = ResolveWorldPosition(state);
+                state.Position = spawnPos;
+                SpawnVisualObject(peerId, packet.ItemType, spawnPos, packet.Rotation);
+            }
             else
+            {
                 DestroyVisual(peerId, packet.ItemType);
+            }
         }
         catch (Exception ex)
         {
@@ -425,6 +582,8 @@ public static class PlacedObjectSyncManager
                     Stage = packet.Stage,
                     Position = item.Position,
                     Rotation = item.Rotation,
+                    IsOnElevator = item.IsOnElevator,
+                    ElevatorOffsetY = item.ElevatorOffsetY,
                 };
             }
 

@@ -13,6 +13,8 @@ public struct PlacedObjectSnapshot
     public DroppedItemManager.DropItemType ItemType;
     public Vector3 Position;
     public Quaternion Rotation;
+    public bool IsOnElevator;
+    public float ElevatorOffsetY;
 }
 
 [Packet(PacketType.PlacedObjectSpawn, PacketChannel.Reliable, PacketTarget.Both)]
@@ -24,6 +26,8 @@ public class PacketPlacedObjectSpawn : BasePacket, IPlayerPacket
     public StageType Stage;
     public Vector3 Position;
     public Quaternion Rotation;
+    public bool IsOnElevator;
+    public float ElevatorOffsetY;
 
     public override void Serialize(BinaryWriter writer)
     {
@@ -32,18 +36,27 @@ public class PacketPlacedObjectSpawn : BasePacket, IPlayerPacket
         writer.Write((byte)Stage);
         writer.WriteVector3(Position);
         writer.WriteQuaternion(Rotation);
+        writer.Write(IsOnElevator);
+        if (IsOnElevator)
+            writer.Write(ElevatorOffsetY);
     }
 
     public static PacketPlacedObjectSpawn Deserialize(BinaryReader reader)
     {
-        return new PacketPlacedObjectSpawn
+        var packet = new PacketPlacedObjectSpawn
         {
             PeerId = reader.ReadUInt64(),
             ItemType = (DroppedItemManager.DropItemType)reader.ReadInt32(),
             Stage = (StageType)reader.ReadByte(),
             Position = reader.ReadVector3(),
             Rotation = reader.ReadQuaternion(),
+            IsOnElevator = reader.ReadBoolean(),
         };
+
+        if (packet.IsOnElevator)
+            packet.ElevatorOffsetY = reader.ReadSingle();
+
+        return packet;
     }
 }
 
@@ -89,6 +102,9 @@ public class PacketPlacedObjectsSync : BasePacket
             writer.Write((int)ActiveObjects[i].ItemType);
             writer.WriteVector3(ActiveObjects[i].Position);
             writer.WriteQuaternion(ActiveObjects[i].Rotation);
+            writer.Write(ActiveObjects[i].IsOnElevator);
+            if (ActiveObjects[i].IsOnElevator)
+                writer.Write(ActiveObjects[i].ElevatorOffsetY);
         }
     }
 
@@ -103,13 +119,18 @@ public class PacketPlacedObjectsSync : BasePacket
         packet.ActiveObjects = new List<PlacedObjectSnapshot>(count);
         for (int i = 0; i < count; i++)
         {
-            packet.ActiveObjects.Add(new PlacedObjectSnapshot
+            var snap = new PlacedObjectSnapshot
             {
                 PeerId = reader.ReadUInt64(),
                 ItemType = (DroppedItemManager.DropItemType)reader.ReadInt32(),
                 Position = reader.ReadVector3(),
                 Rotation = reader.ReadQuaternion(),
-            });
+                IsOnElevator = reader.ReadBoolean(),
+            };
+            if (snap.IsOnElevator)
+                snap.ElevatorOffsetY = reader.ReadSingle();
+
+            packet.ActiveObjects.Add(snap);
         }
 
         return packet;

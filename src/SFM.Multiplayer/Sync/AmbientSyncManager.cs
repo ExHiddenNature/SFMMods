@@ -600,6 +600,7 @@ public static class AmbientSyncManager
         }
 
         SyncElevatorStateIfChanged(elevator);
+        PlacedObjectSyncManager.SyncElevatorObjects(elevator);
 
         if (elevator.CurrentElevatorState != ElevatorController.ElevatorState.Moving || elevator.elevatorBox == null)
             return;
@@ -692,6 +693,7 @@ public static class AmbientSyncManager
 
         boxPos.y = newY;
         boxTr.position = boxPos;
+        PlacedObjectSyncManager.SyncElevatorObjects(elevator);
 
         if (entrances != null)
         {
@@ -1421,6 +1423,12 @@ public static class AmbientSyncManager
             {
                 boxPos.y = data.BoxY;
                 boxTr.position = boxPos;
+                PlacedObjectSyncManager.SyncElevatorObjects(elevator);
+                DroppedItemManager.Instance?.PushInElevator(
+                    elevator.PushBounds,
+                    new Vector3(0f, deltaY, 0f),
+                    isFixed: false,
+                    isConstant: true);
 
                 if (!isSnapshot && Mathf.Abs(deltaY) < 2.5f)
                 {
