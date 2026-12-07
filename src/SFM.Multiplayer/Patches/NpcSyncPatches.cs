@@ -917,20 +917,9 @@ public static class NpcSyncPatches
     public static void NpcAnimationManager_SetConbiniRegiScan_Postfix(NpcAnimationManager __instance, bool isScan)
         => EmitOwnerAnim(__instance, NpcAnimActionKind.ConbiniRegiScan, isScan ? 1 : 0);
 
-    [HarmonyPatch(typeof(NpcAnimationManager), nameof(NpcAnimationManager.SetOpenToiletDoorFromOutside))]
-    [HarmonyPostfix]
-    public static void NpcAnimationManager_SetOpenToiletDoorFromOutside_Postfix(NpcAnimationManager __instance)
-        => EmitOwnerAnim(__instance, NpcAnimActionKind.OpenToiletDoorOutside);
-
-    [HarmonyPatch(typeof(NpcAnimationManager), nameof(NpcAnimationManager.SetOpenToiletDoorFromInside))]
-    [HarmonyPostfix]
-    public static void NpcAnimationManager_SetOpenToiletDoorFromInside_Postfix(NpcAnimationManager __instance)
-        => EmitOwnerAnim(__instance, NpcAnimActionKind.OpenToiletDoorInside);
-
-    [HarmonyPatch(typeof(NpcAnimationManager), nameof(NpcAnimationManager.SetCloseToiletDoor))]
-    [HarmonyPostfix]
-    public static void NpcAnimationManager_SetCloseToiletDoor_Postfix(NpcAnimationManager __instance)
-        => EmitOwnerAnim(__instance, NpcAnimActionKind.CloseToiletDoor);
+    // Note: NpcAnimationManager.SetOpenToiletDoorFromOutside, SetOpenToiletDoorFromInside, and SetCloseToiletDoor
+    // are empty `ret` stubs ICF-merged at 0x1803B65E0 with UnityEngine.WaitForEndOfFrame..ctor() in GameAssembly.dll;
+    // Harmony-patching them detours WaitForEndOfFrame..ctor() and causes StackOverflowException on boot.
 
     [HarmonyPatch(typeof(NpcAnimationManager), nameof(NpcAnimationManager.SetPinpon))]
     [HarmonyPostfix]

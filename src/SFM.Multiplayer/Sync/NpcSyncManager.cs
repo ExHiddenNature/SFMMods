@@ -1835,13 +1835,9 @@ public static class NpcSyncManager
                 anim.SetIsSit(subValue != 0);
                 break;
             case NpcAnimActionKind.OpenToiletDoorOutside:
-                anim.SetOpenToiletDoorFromOutside();
-                break;
             case NpcAnimActionKind.OpenToiletDoorInside:
-                anim.SetOpenToiletDoorFromInside();
-                break;
             case NpcAnimActionKind.CloseToiletDoor:
-                anim.SetCloseToiletDoor();
+                // Empty no-op stubs in GameAssembly.dll (ICF-merged at 0x1803B65E0).
                 break;
             case NpcAnimActionKind.Pinpon:
                 anim.SetPinpon((subValue & 1) != 0, floatArg, (subValue & 2) != 0);
