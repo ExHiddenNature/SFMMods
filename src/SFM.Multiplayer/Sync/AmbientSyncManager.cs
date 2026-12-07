@@ -55,6 +55,11 @@ public static class AmbientSyncManager
 
     private const byte ConbiniActionEnterSound = 0;
     private const byte ConbiniActionRegiEnd = 1;
+    private const byte ConbiniActionCustomerPresence = 2;
+    private const byte ConbiniActionCheckoutStart = 3;
+    private const byte ConbiniActionHandOver = 4;
+
+    private const byte ConbiniSnapshotCounterState = 0;
 
     private const byte AutoDoorActionExit = 0;
     private const byte AutoDoorActionEnter = 1;
@@ -83,6 +88,9 @@ public static class AmbientSyncManager
     private static readonly Dictionary<int, ulong> _remoteWasherOwners = new();
     private static readonly Dictionary<IntPtr, float> _pendingSnapshotWashTimes = new();
     private static readonly Dictionary<int, HashSet<ulong>> _remoteAutoDoorOccupants = new();
+    private static readonly Dictionary<int, HashSet<ulong>> _remoteConbiniWaitingPeers = new();
+    private static readonly Dictionary<int, ulong> _remoteConbiniTokenHeld = new();
+    private static readonly Dictionary<IntPtr, bool> _localConbiniWaitingState = new();
     private static readonly Dictionary<int, int> _pendingPinponNpcLinks = new();
     private static readonly Dictionary<IntPtr, TrackedElevatorSyncState> _elevatorStates = new();
     private static int _nextCarNetId = 1;
@@ -129,6 +137,9 @@ public static class AmbientSyncManager
         _remoteWasherOwners.Clear();
         _pendingSnapshotWashTimes.Clear();
         _remoteAutoDoorOccupants.Clear();
+        _remoteConbiniWaitingPeers.Clear();
+        _remoteConbiniTokenHeld.Clear();
+        _localConbiniWaitingState.Clear();
         _pendingPinponNpcLinks.Clear();
         _elevatorStates.Clear();
         _nextCarNetId = 1;
@@ -498,6 +509,34 @@ public static class AmbientSyncManager
 
     public static void BroadcastConbiniEvent(ConbiniController conbini, bool isRegiEnd)
     {
+        int idx = StagePlopRegistry.GetIndex(conbini);
+        if (isRegiEnd && idx >= 0)
+            _remoteConbiniTokenHeld.Remove(idx);
+
+        if (!ShouldBroadcastFacility())
+            return;
+
+        if (idx < 0)
+            return;
+
+        SendFacilityPacket(FacilityKind.Conbini, idx, isRegiEnd ? ConbiniActionRegiEnd : ConbiniActionEnterSound, 0, 0f, isRegiEnd);
+    }
+
+    public static void SyncLocalConbiniCustomerPresence(ConbiniController? conbini)
+    {
+        if (conbini == null)
+            return;
+
+        bool isReady = conbini.areaController != null
+            && conbini.areaController.isInArea
+            && conbini.playerBringGoodsNum > 0;
+
+        bool prevReady = _localConbiniWaitingState.TryGetValue(conbini.Pointer, out bool prev) && prev;
+        if (isReady == prevReady)
+            return;
+
+        _localConbiniWaitingState[conbini.Pointer] = isReady;
+
         if (!ShouldBroadcastFacility())
             return;
 
@@ -505,7 +544,106 @@ public static class AmbientSyncManager
         if (idx < 0)
             return;
 
-        SendFacilityPacket(FacilityKind.Conbini, idx, isRegiEnd ? ConbiniActionRegiEnd : ConbiniActionEnterSound, 0, 0f, isRegiEnd);
+        SendFacilityPacket(FacilityKind.Conbini, idx, ConbiniActionCustomerPresence, 0, 0f, isReady);
+    }
+
+    public static void BroadcastConbiniCheckoutStart(ConbiniController? conbini)
+    {
+        if (conbini == null || !ShouldBroadcastFacility())
+            return;
+
+        int idx = StagePlopRegistry.GetIndex(conbini);
+        if (idx < 0)
+            return;
+
+        SendFacilityPacket(FacilityKind.Conbini, idx, ConbiniActionCheckoutStart, 0, 0f, true);
+    }
+
+    public static void BroadcastConbiniHandOver(ConbiniController? conbini, int putGoodsNum, bool isForPlayer)
+    {
+        if (conbini == null || !ShouldBroadcastFacility())
+            return;
+
+        int idx = StagePlopRegistry.GetIndex(conbini);
+        if (idx < 0)
+            return;
+
+        SendFacilityPacket(
+            FacilityKind.Conbini,
+            idx,
+            ConbiniActionHandOver,
+            Math.Max(1, putGoodsNum),
+            0f,
+            isForPlayer);
+    }
+
+    public static void OnConbiniTimeChanged(ConbiniController? conbini)
+    {
+        if (conbini == null)
+            return;
+
+        int idx = StagePlopRegistry.GetIndex(conbini);
+        if (idx >= 0)
+        {
+            _remoteConbiniWaitingPeers.Remove(idx);
+            _remoteConbiniTokenHeld.Remove(idx);
+        }
+
+        if (conbini.regiTargetObject != null && conbini.PutGoodsNum <= 0 && conbini.regiTargetObject.activeSelf)
+            conbini.regiTargetObject.SetActive(false);
+
+        SyncLocalConbiniCustomerPresence(conbini);
+    }
+
+    public static bool ShouldTreatConbiniRegiAsOccupied(ConbiniCallRegiAreaController? area)
+    {
+        if (!NetworkManager.IsConnected || area == null)
+            return false;
+
+        var conbinis = StagePlopRegistry.Conbinis;
+        for (int i = 0; i < conbinis.Count; i++)
+        {
+            var c = conbinis[i];
+            if (c == null || c.areaController == null || c.areaController.Pointer != area.Pointer)
+                continue;
+
+            if (c.PutGoodsNum > 0)
+                return true;
+
+            return HasRemoteConbiniWaitingCustomer(i);
+        }
+
+        return false;
+    }
+
+    private static bool HasRemoteConbiniWaitingCustomer(int plopIndex)
+    {
+        if (!_remoteConbiniWaitingPeers.TryGetValue(plopIndex, out var waiters) || waiters.Count == 0)
+            return false;
+
+        var currentStage = StageOwnershipManager.CurrentStage;
+        List<ulong>? stale = null;
+        foreach (ulong peerId in waiters)
+        {
+            if (peerId == 0 || peerId == NetworkManager.LocalPeerId
+                || !NetworkManager.Peers.TryGetValue(peerId, out var peer)
+                || currentStage == StageType.None
+                || peer.CurrentStage != currentStage)
+            {
+                stale ??= new List<ulong>();
+                stale.Add(peerId);
+            }
+        }
+
+        if (stale != null)
+        {
+            for (int i = 0; i < stale.Count; i++)
+                waiters.Remove(stale[i]);
+            if (waiters.Count == 0)
+                _remoteConbiniWaitingPeers.Remove(plopIndex);
+        }
+
+        return waiters.Count > 0;
     }
 
     public static void RequestElevatorOpenClose(ElevatorController elevator, bool isOpen)
@@ -959,6 +1097,57 @@ public static class AmbientSyncManager
             });
         }
 
+        var conbinis = StagePlopRegistry.Conbinis;
+        for (int i = 0; i < conbinis.Count; i++)
+        {
+            var c = conbinis[i];
+            if (c == null) continue;
+
+            bool hasItemsOnCounter = (c.regiTargetObject != null && c.regiTargetObject.activeSelf) || c.PutGoodsNum > 0;
+            bool localWaiting = c.areaController != null && c.areaController.isInArea && c.playerBringGoodsNum > 0;
+            ulong tokenHolder = _remoteConbiniTokenHeld.TryGetValue(i, out ulong holder) ? holder : 0UL;
+            bool tokenExhausted = c.regiCustomerTokenPublisher != null && c.regiCustomerTokenPublisher.remainTokenCount <= 0;
+
+            snapshot.Facilities.Add(new FacilityStateData
+            {
+                Kind = FacilityKind.Conbini,
+                PlopIndex = i,
+                StateByte = ConbiniSnapshotCounterState,
+                BoolArg1 = hasItemsOnCounter,
+                BoolArg2 = tokenExhausted,
+                IntArg = c.PutGoodsNum,
+                OwnerPeerId = tokenHolder,
+            });
+
+            if (localWaiting && NetworkManager.LocalPeerId != 0)
+            {
+                snapshot.Facilities.Add(new FacilityStateData
+                {
+                    Kind = FacilityKind.Conbini,
+                    PlopIndex = i,
+                    StateByte = ConbiniActionCustomerPresence,
+                    BoolArg1 = true,
+                    OwnerPeerId = NetworkManager.LocalPeerId,
+                });
+            }
+
+            if (_remoteConbiniWaitingPeers.TryGetValue(i, out var waiters))
+            {
+                foreach (ulong waiter in waiters)
+                {
+                    if (waiter == 0 || waiter == targetPeerId) continue;
+                    snapshot.Facilities.Add(new FacilityStateData
+                    {
+                        Kind = FacilityKind.Conbini,
+                        PlopIndex = i,
+                        StateByte = ConbiniActionCustomerPresence,
+                        BoolArg1 = true,
+                        OwnerPeerId = waiter,
+                    });
+                }
+            }
+        }
+
         var elevators = StagePlopRegistry.Elevators;
         for (int i = 0; i < elevators.Count; i++)
         {
@@ -1061,6 +1250,12 @@ public static class AmbientSyncManager
                     var curtain = StagePlopRegistry.GetChangingRoomCurtain(f.PlopIndex);
                     if (curtain != null)
                         ApplyChangingRoomCurtainState(curtain, f.BoolArg1, isPlaySound: false, snapBlend: true);
+                }
+                else if (f.Kind == FacilityKind.Conbini)
+                {
+                    var conbini = StagePlopRegistry.GetConbini(f.PlopIndex);
+                    if (conbini != null)
+                        ApplyConbiniSnapshot(f.PlopIndex, conbini, f);
                 }
             }
 
@@ -1257,9 +1452,26 @@ public static class AmbientSyncManager
                     var conbini = StagePlopRegistry.GetConbini(packet.PlopIndex);
                     if (conbini == null) return;
                     if (packet.Action == ConbiniActionEnterSound)
+                    {
                         conbini.PlayEnterSoundIfInCondition();
+                    }
                     else if (packet.Action == ConbiniActionRegiEnd)
+                    {
+                        _remoteConbiniTokenHeld.Remove(packet.PlopIndex);
                         conbini.OnEndConbiniRegiScan();
+                    }
+                    else if (packet.Action == ConbiniActionCustomerPresence)
+                    {
+                        ApplyRemoteConbiniCustomerPresence(packet.PlopIndex, actorPeerId, packet.BoolArg);
+                    }
+                    else if (packet.Action == ConbiniActionCheckoutStart)
+                    {
+                        ConsumeRemoteConbiniTokenIfNeeded(packet.PlopIndex, conbini, actorPeerId);
+                    }
+                    else if (packet.Action == ConbiniActionHandOver)
+                    {
+                        ApplyRemoteConbiniHandOver(packet.PlopIndex, conbini, actorPeerId, packet.IntArg);
+                    }
                     break;
                 }
 
@@ -1841,6 +2053,53 @@ public static class AmbientSyncManager
             }
         }
 
+        if (_remoteConbiniWaitingPeers.Count > 0)
+        {
+            List<int>? emptyConbinis = null;
+            foreach (var kv in _remoteConbiniWaitingPeers)
+            {
+                if (kv.Value.Remove(peerId) && kv.Value.Count == 0)
+                {
+                    emptyConbinis ??= new List<int>();
+                    emptyConbinis.Add(kv.Key);
+                }
+            }
+
+            if (emptyConbinis != null)
+            {
+                for (int i = 0; i < emptyConbinis.Count; i++)
+                    _remoteConbiniWaitingPeers.Remove(emptyConbinis[i]);
+            }
+        }
+
+        if (_remoteConbiniTokenHeld.Count > 0)
+        {
+            List<int>? heldIndices = null;
+            foreach (var kv in _remoteConbiniTokenHeld)
+            {
+                if (kv.Value == peerId)
+                {
+                    heldIndices ??= new List<int>();
+                    heldIndices.Add(kv.Key);
+                }
+            }
+
+            if (heldIndices != null)
+            {
+                for (int i = 0; i < heldIndices.Count; i++)
+                {
+                    int idx = heldIndices[i];
+                    _remoteConbiniTokenHeld.Remove(idx);
+                    var conbini = StagePlopRegistry.GetConbini(idx);
+                    if (conbini != null && conbini.PutGoodsNum <= 0 && conbini.regiCustomerTokenPublisher != null)
+                    {
+                        var pub = conbini.regiCustomerTokenPublisher;
+                        pub.remainTokenCount = Math.Min(pub.maxNum, pub.remainTokenCount + 1);
+                    }
+                }
+            }
+        }
+
         if (_remoteWasherOwners.Count == 0)
             return;
 
@@ -1910,6 +2169,81 @@ public static class AmbientSyncManager
 
         if (f.BoolArg2 && door.openValue != null && door.openValue.Current < 0.5f)
             door.openValue.Current = 1.0f;
+    }
+
+    private static void ApplyRemoteConbiniCustomerPresence(int plopIndex, ulong peerId, bool entered)
+    {
+        if (peerId == 0 || peerId == NetworkManager.LocalPeerId)
+            return;
+
+        if (entered)
+        {
+            if (!_remoteConbiniWaitingPeers.TryGetValue(plopIndex, out var waiters))
+            {
+                waiters = new HashSet<ulong>();
+                _remoteConbiniWaitingPeers[plopIndex] = waiters;
+            }
+            waiters.Add(peerId);
+            return;
+        }
+
+        if (_remoteConbiniWaitingPeers.TryGetValue(plopIndex, out var existing))
+        {
+            existing.Remove(peerId);
+            if (existing.Count == 0)
+                _remoteConbiniWaitingPeers.Remove(plopIndex);
+        }
+    }
+
+    private static void ConsumeRemoteConbiniTokenIfNeeded(int plopIndex, ConbiniController conbini, ulong actorPeerId)
+    {
+        if (_remoteConbiniTokenHeld.ContainsKey(plopIndex))
+            return;
+
+        _remoteConbiniTokenHeld[plopIndex] = actorPeerId;
+        var tokenPub = conbini.regiCustomerTokenPublisher;
+        if (tokenPub != null && tokenPub.remainTokenCount > 0)
+            tokenPub.remainTokenCount--;
+    }
+
+    private static void ApplyRemoteConbiniHandOver(int plopIndex, ConbiniController conbini, ulong actorPeerId, int putGoodsNum)
+    {
+        ConsumeRemoteConbiniTokenIfNeeded(plopIndex, conbini, actorPeerId);
+
+        conbini.PutGoodsNum = Math.Max(1, putGoodsNum);
+        conbini.isForPlayer = false;
+        if (conbini.regiTargetObject != null)
+            conbini.regiTargetObject.SetActive(true);
+    }
+
+    private static void ApplyConbiniSnapshot(int plopIndex, ConbiniController conbini, FacilityStateData f)
+    {
+        if (f.StateByte == ConbiniActionCustomerPresence)
+        {
+            ApplyRemoteConbiniCustomerPresence(plopIndex, f.OwnerPeerId, f.BoolArg1);
+            return;
+        }
+
+        bool hasItems = f.BoolArg1;
+        conbini.PutGoodsNum = hasItems ? Math.Max(1, f.IntArg) : 0;
+        if (!hasItems)
+            conbini.isForPlayer = false;
+        if (conbini.regiTargetObject != null)
+            conbini.regiTargetObject.SetActive(hasItems);
+
+        if (f.BoolArg2)
+        {
+            if (conbini.regiCustomerTokenPublisher != null)
+                conbini.regiCustomerTokenPublisher.remainTokenCount = 0;
+            if (f.OwnerPeerId != 0 && f.OwnerPeerId != NetworkManager.LocalPeerId)
+                _remoteConbiniTokenHeld[plopIndex] = f.OwnerPeerId;
+            else
+                _remoteConbiniTokenHeld.Remove(plopIndex);
+        }
+        else
+        {
+            _remoteConbiniTokenHeld.Remove(plopIndex);
+        }
     }
 
     public static PinponDoorController? FindPinponDoorForNpc(NpcController? npc)

@@ -606,6 +606,131 @@ public static class AmbientSyncPatches
             AmbientSyncManager.BroadcastConbiniEvent(__instance, isRegiEnd: true);
     }
 
+    [HarmonyPatch(typeof(ConbiniController), nameof(ConbiniController.OnChangeTime))]
+    [HarmonyPostfix]
+    public static void ConbiniController_OnChangeTime_Postfix(ConbiniController __instance)
+    {
+        if (__instance != null)
+            AmbientSyncManager.OnConbiniTimeChanged(__instance);
+    }
+
+    [HarmonyPatch(typeof(ConbiniCallRegiAreaController), nameof(ConbiniCallRegiAreaController.OnTriggerEnter))]
+    [HarmonyPrefix]
+    public static void ConbiniCallRegiAreaController_OnTriggerEnter_Prefix(ConbiniCallRegiAreaController __instance, out bool __state)
+    {
+        __state = __instance != null && __instance.isInArea;
+    }
+
+    [HarmonyPatch(typeof(ConbiniCallRegiAreaController), nameof(ConbiniCallRegiAreaController.OnTriggerEnter))]
+    [HarmonyPostfix]
+    public static void ConbiniCallRegiAreaController_OnTriggerEnter_Postfix(ConbiniCallRegiAreaController __instance, Collider collider, bool __state)
+    {
+        if (__instance == null)
+            return;
+
+        if (__instance.isInArea != __state || IsLocalPlayerAutoDoorCollider(collider, out _))
+        {
+            var conbini = ConbiniController.Instance;
+            if (conbini != null && conbini.areaController != null && conbini.areaController.Pointer == __instance.Pointer)
+                AmbientSyncManager.SyncLocalConbiniCustomerPresence(conbini);
+        }
+    }
+
+    [HarmonyPatch(typeof(ConbiniCallRegiAreaController), nameof(ConbiniCallRegiAreaController.OnTriggerExit))]
+    [HarmonyPrefix]
+    public static void ConbiniCallRegiAreaController_OnTriggerExit_Prefix(ConbiniCallRegiAreaController __instance, out bool __state)
+    {
+        __state = __instance != null && __instance.isInArea;
+    }
+
+    [HarmonyPatch(typeof(ConbiniCallRegiAreaController), nameof(ConbiniCallRegiAreaController.OnTriggerExit))]
+    [HarmonyPostfix]
+    public static void ConbiniCallRegiAreaController_OnTriggerExit_Postfix(ConbiniCallRegiAreaController __instance, Collider collider, bool __state)
+    {
+        if (__instance == null)
+            return;
+
+        if (__instance.isInArea != __state || IsLocalPlayerAutoDoorCollider(collider, out _))
+        {
+            var conbini = ConbiniController.Instance;
+            if (conbini != null && conbini.areaController != null && conbini.areaController.Pointer == __instance.Pointer)
+                AmbientSyncManager.SyncLocalConbiniCustomerPresence(conbini);
+        }
+    }
+
+    [HarmonyPatch(typeof(ConbiniCallRegiAreaController), nameof(ConbiniCallRegiAreaController.IsInAreaBringNpc))]
+    [HarmonyPostfix]
+    public static void ConbiniCallRegiAreaController_IsInAreaBringNpc_Postfix(ConbiniCallRegiAreaController __instance, ref bool __result)
+    {
+        if (__result || __instance == null || !NetworkManager.IsConnected)
+            return;
+
+        if (AmbientSyncManager.ShouldTreatConbiniRegiAsOccupied(__instance))
+            __result = true;
+    }
+
+    [HarmonyPatch(typeof(ConbiniController.__c__DisplayClass26_0), nameof(ConbiniController.__c__DisplayClass26_0._Initialize_b__1))]
+    [HarmonyPrefix]
+    public static void ConbiniController_TakeGoods_Prefix(ConbiniController.__c__DisplayClass26_0 __instance, out int __state)
+    {
+        __state = __instance?.__4__this != null ? __instance.__4__this.playerBringGoodsNum : 0;
+    }
+
+    [HarmonyPatch(typeof(ConbiniController.__c__DisplayClass26_0), nameof(ConbiniController.__c__DisplayClass26_0._Initialize_b__1))]
+    [HarmonyPostfix]
+    public static void ConbiniController_TakeGoods_Postfix(ConbiniController.__c__DisplayClass26_0 __instance, int __state)
+    {
+        var conbini = __instance?.__4__this;
+        if (conbini != null && conbini.playerBringGoodsNum != __state)
+            AmbientSyncManager.SyncLocalConbiniCustomerPresence(conbini);
+    }
+
+    [HarmonyPatch(typeof(ConbiniController), nameof(ConbiniController._Initialize_b__26_0))]
+    [HarmonyPrefix]
+    public static void ConbiniController_InteractRegi_Prefix(ConbiniController __instance, out int __state)
+    {
+        __state = __instance?.regiCustomerTokenPublisher != null ? __instance.regiCustomerTokenPublisher.remainTokenCount : 0;
+    }
+
+    [HarmonyPatch(typeof(ConbiniController), nameof(ConbiniController._Initialize_b__26_0))]
+    [HarmonyPostfix]
+    public static void ConbiniController_InteractRegi_Postfix(ConbiniController __instance, int __state)
+    {
+        if (__instance == null || AmbientSyncManager.IsApplyingFacilitySync)
+            return;
+
+        var pub = __instance.regiCustomerTokenPublisher;
+        if (pub != null && pub.remainTokenCount < __state)
+            AmbientSyncManager.BroadcastConbiniCheckoutStart(__instance);
+    }
+
+    [HarmonyPatch(typeof(PlayerAnimationReceiver), nameof(PlayerAnimationReceiver.OnAnimJustHandOver))]
+    [HarmonyPostfix]
+    public static void PlayerAnimationReceiver_OnAnimJustHandOver_Postfix(PlayerAnimationReceiver __instance)
+    {
+        if (__instance == null || __instance.pca != PlayerController.Instance?.Pca)
+            return;
+
+        var conbini = ConbiniController.Instance;
+        if (conbini == null)
+            return;
+
+        AmbientSyncManager.SyncLocalConbiniCustomerPresence(conbini);
+        AmbientSyncManager.BroadcastConbiniHandOver(conbini, conbini.PutGoodsNum, isForPlayer: true);
+    }
+
+    [HarmonyPatch(typeof(ConbiniController), nameof(ConbiniController.OnJustHandOver))]
+    [HarmonyPostfix]
+    public static void ConbiniController_OnJustHandOver_Postfix(ConbiniController __instance, NpcController? npc)
+    {
+        if (__instance == null || npc == null || AmbientSyncManager.IsApplyingFacilitySync)
+            return;
+        if (StageOwnershipManager.ShouldSuppressLocalSimulation)
+            return;
+
+        AmbientSyncManager.BroadcastConbiniHandOver(__instance, __instance.PutGoodsNum, isForPlayer: false);
+    }
+
     [HarmonyPatch(typeof(ElevatorController), nameof(ElevatorController.OnPressOpenClose))]
     [HarmonyPrefix]
     public static bool ElevatorController_OpenClose_Prefix(ElevatorController __instance, bool isOpen)
