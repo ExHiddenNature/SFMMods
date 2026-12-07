@@ -57,6 +57,16 @@ public class PuppetAvatarController : MonoBehaviour
     private string _lastLoggedEquipmentSignature = string.Empty;
     private readonly HashSet<string> _loggedVisualErrors = new();
 
+    private struct BoneScaleCompensator
+    {
+        public Transform Target;
+        public Transform Compensator;
+    }
+
+    private readonly List<BoneScaleCompensator> _boneScaleCompensators = new();
+    private readonly List<Transform> _reparentScratch = new();
+    private bool _isBoneScaleWrapped;
+
     public bool IsAlive => this != null && !_isDestroyed;
     public GameObject? SafeGameObject => IsAlive ? gameObject : null;
 
@@ -94,6 +104,7 @@ public class PuppetAvatarController : MonoBehaviour
         if (!_activePuppets.Contains(this))
             _activePuppets.Add(this);
 
+        SetupBoneScaleCompensators();
         RefreshVisualLayers();
     }
 
@@ -134,10 +145,22 @@ public class PuppetAvatarController : MonoBehaviour
         bool becameVisible = !go.activeSelf && visible;
         if (go.activeSelf != visible)
         {
+            if (visible)
+                UnwrapBoneScaleCompensators();
+
             PuppetStripper.ExecuteWithEventIsolation(() =>
             {
                 go.SetActive(visible);
             });
+
+            if (visible)
+            {
+                if (go.activeInHierarchy && MainAnimator != null && MainAnimator.enabled)
+                    MainAnimator.Update(0f);
+
+                RewrapBoneScaleCompensators();
+                UpdateBoneScaleCompensators();
+            }
 
             if (visible && _hasReceivedPosition)
             {
@@ -171,6 +194,7 @@ public class PuppetAvatarController : MonoBehaviour
                 RefreshVisualBehavioursForEquipment();
                 Pca.PlayerToeHeelController?.OnLateUpdate();
                 Pca.PlayerBodyCustomizeAdjuster?.OnLateUpdate();
+                UpdateBoneScaleCompensators();
                 UpdatePuppetAvatarOffset();
                 RefreshVisualLayers();
             });
@@ -256,6 +280,7 @@ public class PuppetAvatarController : MonoBehaviour
                 if (_isActiveFutanari && Pca.PlayerState?.CurrentAction != null)
                     Pca.FutanariController?.OnLateUpdate();
 
+                UpdateBoneScaleCompensators();
                 UpdatePuppetAvatarOffset();
             }
             catch (Exception ex)
@@ -570,6 +595,7 @@ public class PuppetAvatarController : MonoBehaviour
                     Pca.PlayerToeHeelController?.OnLateUpdate();
                 }
                 targetAdjuster.OnLateUpdate();
+                UpdateBoneScaleCompensators();
                 UpdatePuppetAvatarOffset();
                 Pca.PlayerFaceController?.OnChangeBody(null);
                 if (_puppetStateData != null && _bodyPaintState != BodyPaintController.State.NoActiveNoMaterial && _lastBodyPaintRemainTime <= 0f)
@@ -824,6 +850,7 @@ public class PuppetAvatarController : MonoBehaviour
                 RefreshVisualBehavioursForEquipment();
                 Pca.PlayerToeHeelController?.OnLateUpdate();
                 Pca.PlayerBodyCustomizeAdjuster?.OnLateUpdate();
+                UpdateBoneScaleCompensators();
                 UpdatePuppetAvatarOffset();
                 RefreshVisualLayers();
                 LogAppliedEquipmentDiagnostics(packet, activeShoes, activatedShoeObjects);
@@ -1194,6 +1221,156 @@ public class PuppetAvatarController : MonoBehaviour
             longBoots.meshRenderer = longBoots.GetComponent<SkinnedMeshRenderer>();
         if (longBoots.meshRenderer != null)
             longBoots._Awake_b__4_0();
+    }
+
+    private void SetupBoneScaleCompensators()
+    {
+        _boneScaleCompensators.Clear();
+        _isBoneScaleWrapped = false;
+
+        var refObj = Pca?.PlayerAvatarObjectReferencer;
+        if (refObj == null)
+            return;
+
+        TryAddBoneScaleCompensator(refObj.Hip);
+        TryAddBoneScaleCompensator(refObj.LegL);
+        TryAddBoneScaleCompensator(refObj.LegR);
+        TryAddBoneScaleCompensator(refObj.LowerLegL);
+        TryAddBoneScaleCompensator(refObj.LowerLegR);
+        TryAddBoneScaleCompensator(refObj.UpperArmL);
+        TryAddBoneScaleCompensator(refObj.UpperArmR);
+        TryAddBoneScaleCompensator(refObj.LowerArmL);
+        TryAddBoneScaleCompensator(refObj.LowerArmR);
+        TryAddBoneScaleCompensator(refObj.Spine);
+        TryAddBoneScaleCompensator(refObj.Chest);
+        TryAddBoneScaleCompensator(refObj.Neck);
+
+        RewrapBoneScaleCompensators();
+        UpdateBoneScaleCompensators();
+    }
+
+    private void TryAddBoneScaleCompensator(Transform? targetBone)
+    {
+        if (targetBone == null)
+            return;
+
+        var compGo = new GameObject($"_SFM_ScaleComp_{targetBone.name}");
+        compGo.layer = targetBone.gameObject.layer;
+
+        var comp = compGo.transform;
+        comp.SetParent(targetBone, false);
+        comp.localPosition = Vector3.zero;
+        comp.localRotation = Quaternion.identity;
+        comp.localScale = Vector3.one;
+
+        _boneScaleCompensators.Add(new BoneScaleCompensator
+        {
+            Target = targetBone,
+            Compensator = comp,
+        });
+    }
+
+    private bool IsBoneScaleCompensatorTransform(Transform t)
+    {
+        for (int i = 0; i < _boneScaleCompensators.Count; i++)
+        {
+            var comp = _boneScaleCompensators[i].Compensator;
+            if (comp != null && comp.Pointer == t.Pointer)
+                return true;
+        }
+        return false;
+    }
+
+    private void RewrapBoneScaleCompensators()
+    {
+        if (_boneScaleCompensators.Count == 0 || _isBoneScaleWrapped)
+            return;
+
+        for (int i = 0; i < _boneScaleCompensators.Count; i++)
+        {
+            var entry = _boneScaleCompensators[i];
+            if (entry.Target == null || entry.Compensator == null)
+                continue;
+
+            if (entry.Compensator.parent != entry.Target)
+                entry.Compensator.SetParent(entry.Target, false);
+
+            entry.Compensator.localPosition = Vector3.zero;
+            entry.Compensator.localRotation = Quaternion.identity;
+            entry.Compensator.localScale = Vector3.one;
+
+            ReparentChildren(entry.Target, entry.Compensator, skipCompensators: true);
+        }
+
+        _isBoneScaleWrapped = true;
+    }
+
+    private void UnwrapBoneScaleCompensators()
+    {
+        if (_boneScaleCompensators.Count == 0 || !_isBoneScaleWrapped)
+            return;
+
+        for (int i = 0; i < _boneScaleCompensators.Count; i++)
+        {
+            var entry = _boneScaleCompensators[i];
+            if (entry.Target == null || entry.Compensator == null)
+                continue;
+
+            ReparentChildren(entry.Compensator, entry.Target, skipCompensators: false);
+            entry.Compensator.localScale = Vector3.one;
+        }
+
+        _isBoneScaleWrapped = false;
+    }
+
+    private void ReparentChildren(Transform from, Transform to, bool skipCompensators)
+    {
+        _reparentScratch.Clear();
+        int childCount = from.childCount;
+        for (int c = 0; c < childCount; c++)
+        {
+            var child = from.GetChild(c);
+            if (child == null)
+                continue;
+            if (skipCompensators && IsBoneScaleCompensatorTransform(child))
+                continue;
+            _reparentScratch.Add(child);
+        }
+
+        for (int c = 0; c < _reparentScratch.Count; c++)
+            _reparentScratch[c].SetParent(to, false);
+
+        _reparentScratch.Clear();
+    }
+
+    private void UpdateBoneScaleCompensators()
+    {
+        if (!_isBoneScaleWrapped || _boneScaleCompensators.Count == 0)
+            return;
+
+        for (int i = 0; i < _boneScaleCompensators.Count; i++)
+        {
+            var entry = _boneScaleCompensators[i];
+            if (entry.Target == null || entry.Compensator == null)
+                continue;
+
+            Vector3 inv = ComputeInverseScale(entry.Target.localScale);
+            if ((entry.Compensator.localScale - inv).sqrMagnitude > 1e-8f)
+                entry.Compensator.localScale = inv;
+        }
+    }
+
+    private static float SafeReciprocalScale(float value)
+    {
+        return Mathf.Abs(value) > 0.0001f ? 1f / value : 1f;
+    }
+
+    private static Vector3 ComputeInverseScale(Vector3 scale)
+    {
+        return new Vector3(
+            SafeReciprocalScale(scale.x),
+            SafeReciprocalScale(scale.y),
+            SafeReciprocalScale(scale.z));
     }
 
     private static PlayerCustomData CreateEmptyCustomData()
