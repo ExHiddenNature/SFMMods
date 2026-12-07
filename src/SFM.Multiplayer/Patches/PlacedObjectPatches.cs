@@ -1,5 +1,8 @@
 using System;
+using ExposureUnnoticed2.Master.Action;
 using ExposureUnnoticed2.Master.Stage;
+using ExposureUnnoticed2.Object3D.Player.Scripts;
+using ExposureUnnoticed2.Object3D.ScenePlops.ChairSitController;
 using ExposureUnnoticed2.Scripts.InGame;
 using HarmonyLib;
 using SFM.Multiplayer.Networking;
@@ -19,6 +22,9 @@ public static class PlacedObjectPatches
         try
         {
             if ((int)type < 0)
+                return;
+
+            if (PlacedObjectSyncManager.IsHandlingSitDildoPut)
                 return;
 
             PlacedObjectSyncManager.SendDrop(position, rotation, type);
@@ -161,6 +167,69 @@ public static class PlacedObjectPatches
         catch (Exception ex)
         {
             Plugin.Log.LogError($"[PlacedObjectPatches] Error in InGameManager_OnDestroy_Postfix: {ex}");
+        }
+    }
+
+    [HarmonyPatch(typeof(PlayerAnimationReceiver), nameof(PlayerAnimationReceiver.OnSitDildoAction))]
+    [HarmonyPrefix]
+    public static void PlayerAnimationReceiver_OnSitDildoAction_Prefix(PlayerAnimationReceiver __instance, out ActionType __state)
+    {
+        __state = default;
+        try
+        {
+            var action = __instance?.pca?.PlayerState?.CurrentAction;
+            if (action == null)
+                return;
+
+            __state = action.type;
+            if (__state == ActionType.SitDildoPut)
+                PlacedObjectSyncManager.IsHandlingSitDildoPut = true;
+        }
+        catch (Exception ex)
+        {
+            Plugin.Log.LogError($"[PlacedObjectPatches] Error in PlayerAnimationReceiver_OnSitDildoAction_Prefix: {ex}");
+        }
+    }
+
+    [HarmonyPatch(typeof(PlayerAnimationReceiver), nameof(PlayerAnimationReceiver.OnSitDildoAction))]
+    [HarmonyPostfix]
+    public static void PlayerAnimationReceiver_OnSitDildoAction_Postfix(PlayerAnimationReceiver __instance, ActionType __state)
+    {
+        try
+        {
+            if (__state == ActionType.SitDildoPut)
+            {
+                var chair = __instance?.pca?.PlayerState?.LastChairSitController;
+                PlacedObjectSyncManager.SendBenchDildoSpawn(chair);
+            }
+            else if (__state == ActionType.SitDildoMoveAnal || __state == ActionType.SitDildoMovePussy)
+            {
+                var chair = __instance?.pca?.PlayerState?.LastChairSitController;
+                PlacedObjectSyncManager.SendBenchDildoMove(chair);
+            }
+        }
+        catch (Exception ex)
+        {
+            Plugin.Log.LogError($"[PlacedObjectPatches] Error in PlayerAnimationReceiver_OnSitDildoAction_Postfix: {ex}");
+        }
+        finally
+        {
+            if (__state == ActionType.SitDildoPut)
+                PlacedObjectSyncManager.IsHandlingSitDildoPut = false;
+        }
+    }
+
+    [HarmonyPatch(typeof(ChairSitController), nameof(ChairSitController.OnChangeTimeB))]
+    [HarmonyPrefix]
+    public static void ChairSitController_OnChangeTimeB_Prefix(ChairSitController __instance)
+    {
+        try
+        {
+            PlacedObjectSyncManager.OnLocalChairTimeChanged(__instance);
+        }
+        catch (Exception ex)
+        {
+            Plugin.Log.LogError($"[PlacedObjectPatches] Error in ChairSitController_OnChangeTimeB_Prefix: {ex}");
         }
     }
 }

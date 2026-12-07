@@ -26,6 +26,7 @@ public enum PacketType : ushort
     PlacedObjectSpawn = 200,
     PlacedObjectRemove = 201,
     PlacedObjectsSync = 202,
+    PlacedObjectUpdate = 203,
 
     // 300 - 399 NPCs, Stage Ownership, Ambient & World Time
     StageOwnershipSync = 300,

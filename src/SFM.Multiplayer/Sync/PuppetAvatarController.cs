@@ -69,6 +69,8 @@ public class PuppetAvatarController : MonoBehaviour
 
     public bool IsAlive => this != null && !_isDestroyed;
     public GameObject? SafeGameObject => IsAlive ? gameObject : null;
+    public float HeightScale => Pca?.PlayerBodyCustomizeAdjuster != null ? Pca.PlayerBodyCustomizeAdjuster.HeightScale : 1.0f;
+    public int CustomizeHeight => _puppetCustomData != null ? _puppetCustomData.CustomizeHeight : 120;
 
     public PuppetAvatarController(IntPtr ptr) : base(ptr) { }
 

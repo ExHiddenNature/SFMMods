@@ -49,6 +49,7 @@ public class Plugin : BasePlugin
 		ClassInjector.RegisterTypeInIl2Cpp<MultiplayerBehaviour>();
 		ClassInjector.RegisterTypeInIl2Cpp<DummyAnimationReceiver>();
 		ClassInjector.RegisterTypeInIl2Cpp<PuppetAvatarController>();
+		ClassInjector.RegisterTypeInIl2Cpp<RemotePlacedDildoController>();
 		AddComponent<MultiplayerBehaviour>();
 
 		NetworkManager.Initialize();

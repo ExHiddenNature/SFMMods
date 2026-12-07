@@ -4,8 +4,10 @@ using ExposureUnnoticed2.Master.Stage;
 using ExposureUnnoticed2.Object3D.DropedCoat;
 using ExposureUnnoticed2.Object3D.IngameManager;
 using ExposureUnnoticed2.Object3D.InteractArea;
+using ExposureUnnoticed2.Object3D.ScenePlops.ChairSitController;
 using ExposureUnnoticed2.Object3D.ScenePlops.Elevator;
 using ExposureUnnoticed2.Scripts.InGame;
+using HadakaCoat.Objects3D.Dildo;
 using SFM.Multiplayer.Attributes;
 using SFM.Multiplayer.Networking;
 using SFM.Multiplayer.Networking.Serialization.Packets;
@@ -22,7 +24,18 @@ public static class PlacedObjectSyncManager
         public Quaternion Rotation;
         public bool IsOnElevator;
         public float ElevatorOffsetY;
+        public bool IsOnBench;
+        public int BenchChairIndex = -1;
+        public ChairSitController.DildoState BenchDildoState;
     }
+
+    private struct LocalBenchAttachment
+    {
+        public int ChairIndex;
+        public ChairSitController.DildoState DildoState;
+    }
+
+    internal static bool IsHandlingSitDildoPut { get; set; }
 
     // Authoritative across all stages while connected
     private static readonly Dictionary<(ulong PeerId, DroppedItemManager.DropItemType ItemType), RemotePlacedItemState> _remoteState = new();
@@ -32,6 +45,9 @@ public static class PlacedObjectSyncManager
 
     // Cached elevator-relative Y offsets for locally dropped items
     private static readonly Dictionary<DroppedItemManager.DropItemType, float> _localElevatorOffsets = new();
+
+    // Cached bench attachments for locally placed dildos
+    private static readonly Dictionary<DroppedItemManager.DropItemType, LocalBenchAttachment> _localBenchAttachments = new();
 
     private static bool TryGetElevatorBoxY(out float boxY)
     {
@@ -94,23 +110,60 @@ public static class PlacedObjectSyncManager
 
     private static Vector3 ResolveWorldPosition(RemotePlacedItemState state)
     {
+        if (state.IsOnBench)
+        {
+            var chair = StagePlopRegistry.GetChair(state.BenchChairIndex);
+            if (chair != null && chair.DildoParent != null)
+                return chair.DildoParent.position;
+        }
+
         if (state.IsOnElevator && TryGetElevatorBoxY(out float boxY))
             return new Vector3(state.Position.x, boxY + state.ElevatorOffsetY, state.Position.z);
 
         return state.Position;
     }
 
+    internal static void UpdateRemoteBenchTransform(
+        ulong peerId,
+        DroppedItemManager.DropItemType itemType,
+        Vector3 worldPos,
+        Quaternion worldRot)
+    {
+        if (_remoteState.TryGetValue((peerId, itemType), out var state))
+        {
+            state.Position = worldPos;
+            state.Rotation = worldRot;
+        }
+    }
+
     private static PacketPlacedObjectSpawn BuildSpawnPacket(
         DroppedItemManager.DropItemType itemType,
         StageType stage,
         Vector3 position,
-        Quaternion rotation)
+        Quaternion rotation,
+        bool isOnBench = false,
+        int benchChairIndex = -1,
+        ChairSitController.DildoState benchDildoState = ChairSitController.DildoState.NoDildo)
     {
-        bool isOnElevator = TryGetElevatorPlacement(position, out float offsetY);
+        float offsetY = 0f;
+        bool isOnElevator = !isOnBench && TryGetElevatorPlacement(position, out offsetY);
         if (isOnElevator)
             _localElevatorOffsets[itemType] = offsetY;
         else
             _localElevatorOffsets.Remove(itemType);
+
+        if (isOnBench)
+        {
+            _localBenchAttachments[itemType] = new LocalBenchAttachment
+            {
+                ChairIndex = benchChairIndex,
+                DildoState = benchDildoState,
+            };
+        }
+        else
+        {
+            _localBenchAttachments.Remove(itemType);
+        }
 
         return new PacketPlacedObjectSpawn
         {
@@ -121,6 +174,9 @@ public static class PlacedObjectSyncManager
             Rotation = rotation,
             IsOnElevator = isOnElevator,
             ElevatorOffsetY = offsetY,
+            IsOnBench = isOnBench,
+            BenchChairIndex = benchChairIndex,
+            BenchDildoState = benchDildoState,
         };
     }
 
@@ -160,6 +216,8 @@ public static class PlacedObjectSyncManager
 
     public static void SendDrop(Vector3 position, Quaternion rotation, DroppedItemManager.DropItemType itemType)
     {
+        _localBenchAttachments.Remove(itemType);
+
         if (!NetworkManager.IsConnected || !NetworkManager.IsHandshakeComplete)
             return;
 
@@ -174,8 +232,123 @@ public static class PlacedObjectSyncManager
         BuildSpawnPacket(itemType, stage, position, rotation).Send();
     }
 
+    public static void SendBenchDildoSpawn(ChairSitController? chair)
+    {
+        if (chair == null || chair.DildoController == null)
+            return;
+
+        var itemType = chair.DildoController.DildoId;
+        if ((int)itemType < 0)
+            return;
+
+        int chairIndex = StagePlopRegistry.GetIndex(chair);
+        bool isOnBench = chairIndex >= 0;
+        var benchDildoState = chair.CurrentDildoState;
+
+        if (isOnBench)
+        {
+            _localBenchAttachments[itemType] = new LocalBenchAttachment
+            {
+                ChairIndex = chairIndex,
+                DildoState = benchDildoState,
+            };
+        }
+        else
+        {
+            _localBenchAttachments.Remove(itemType);
+        }
+
+        if (!NetworkManager.IsConnected || !NetworkManager.IsHandshakeComplete)
+            return;
+
+        var stage = NetworkManager.LocalStage;
+        var dropDict = GameState.GameStateData?.DropDataDict;
+        if (dropDict != null && dropDict.ContainsKey(itemType) && dropDict[itemType] != null)
+            stage = dropDict[itemType].StageType;
+
+        if (stage == StageType.None)
+            return;
+
+        Transform refTransform = isOnBench && chair.DildoParent != null
+            ? chair.DildoParent
+            : chair.DildoController.transform;
+
+        BuildSpawnPacket(
+            itemType,
+            stage,
+            refTransform.position,
+            refTransform.rotation,
+            isOnBench,
+            chairIndex,
+            benchDildoState).Send();
+    }
+
+    public static void SendBenchDildoMove(ChairSitController? chair)
+    {
+        if (chair == null || chair.DildoController == null)
+            return;
+
+        var itemType = chair.DildoController.DildoId;
+        if ((int)itemType < 0)
+            return;
+
+        int chairIndex = StagePlopRegistry.GetIndex(chair);
+        bool isOnBench = chairIndex >= 0;
+        var benchDildoState = chair.CurrentDildoState;
+
+        if (isOnBench)
+        {
+            _localBenchAttachments[itemType] = new LocalBenchAttachment
+            {
+                ChairIndex = chairIndex,
+                DildoState = benchDildoState,
+            };
+        }
+        else
+        {
+            _localBenchAttachments.Remove(itemType);
+        }
+
+        if (!NetworkManager.IsConnected || !NetworkManager.IsHandshakeComplete)
+            return;
+
+        var stage = NetworkManager.LocalStage;
+        var dropDict = GameState.GameStateData?.DropDataDict;
+        if (dropDict != null && dropDict.ContainsKey(itemType) && dropDict[itemType] != null)
+            stage = dropDict[itemType].StageType;
+
+        if (stage == StageType.None)
+            return;
+
+        Transform refTransform = isOnBench && chair.DildoParent != null
+            ? chair.DildoParent
+            : chair.DildoController.transform;
+
+        new PacketPlacedObjectUpdate
+        {
+            PeerId = NetworkManager.LocalPeerId,
+            ItemType = itemType,
+            Stage = stage,
+            Position = refTransform.position,
+            Rotation = refTransform.rotation,
+            IsOnBench = isOnBench,
+            BenchChairIndex = chairIndex,
+            BenchDildoState = benchDildoState,
+        }.Send();
+    }
+
+    public static void OnLocalChairTimeChanged(ChairSitController? chair)
+    {
+        if (chair == null || chair.DildoController == null)
+            return;
+
+        _localBenchAttachments.Remove(chair.DildoController.DildoId);
+    }
+
     public static void SendMovedToHome(DroppedItemManager.DropItemType itemType)
     {
+        _localBenchAttachments.Remove(itemType);
+
         if (!NetworkManager.IsConnected || !NetworkManager.IsHandshakeComplete)
             return;
 
@@ -193,6 +366,7 @@ public static class PlacedObjectSyncManager
     public static void SendCollect(DroppedItemManager.DropItemType itemType)
     {
         _localElevatorOffsets.Remove(itemType);
+        _localBenchAttachments.Remove(itemType);
 
         if (!NetworkManager.IsConnected || !NetworkManager.IsHandshakeComplete)
             return;
@@ -226,15 +400,39 @@ public static class PlacedObjectSyncManager
                 if (dropData != null && dropData.IsDropped && dropData.StageType == stage)
                 {
                     Vector3 pos = dropData.Position;
+                    Quaternion rot = dropData.Rotation;
                     bool isOnElevator = _localElevatorOffsets.TryGetValue(itemType, out float elevatorOffsetY);
+                    bool isOnBench = _localBenchAttachments.TryGetValue(itemType, out var benchAttachment);
+                    int benchChairIndex = isOnBench ? benchAttachment.ChairIndex : -1;
+                    var benchDildoState = isOnBench ? benchAttachment.DildoState : ChairSitController.DildoState.NoDildo;
 
                     if (stage == NetworkManager.LocalStage)
                     {
                         var cache = DroppedItemManager.Instance?.GetCache(itemType);
                         if (cache != null)
+                        {
                             pos = cache.transform.position;
+                            rot = cache.transform.rotation;
+                        }
 
-                        if (!isOnElevator && TryGetElevatorPlacement(pos, out elevatorOffsetY))
+                        if (isOnBench)
+                        {
+                            var chair = StagePlopRegistry.GetChair(benchChairIndex);
+                            if (chair != null)
+                            {
+                                benchDildoState = chair.CurrentDildoState;
+                                benchAttachment.DildoState = benchDildoState;
+                                _localBenchAttachments[itemType] = benchAttachment;
+                                if (chair.DildoParent != null)
+                                {
+                                    pos = chair.DildoParent.position;
+                                    rot = chair.DildoParent.rotation;
+                                }
+                            }
+                            isOnElevator = false;
+                            elevatorOffsetY = 0f;
+                        }
+                        else if (!isOnElevator && TryGetElevatorPlacement(pos, out elevatorOffsetY))
                         {
                             isOnElevator = true;
                             _localElevatorOffsets[itemType] = elevatorOffsetY;
@@ -250,9 +448,12 @@ public static class PlacedObjectSyncManager
                         PeerId = NetworkManager.LocalPeerId,
                         ItemType = itemType,
                         Position = pos,
-                        Rotation = dropData.Rotation,
+                        Rotation = rot,
                         IsOnElevator = isOnElevator,
                         ElevatorOffsetY = elevatorOffsetY,
+                        IsOnBench = isOnBench,
+                        BenchChairIndex = benchChairIndex,
+                        BenchDildoState = benchDildoState,
                     });
                 }
             }
@@ -272,6 +473,9 @@ public static class PlacedObjectSyncManager
                     Rotation = state.Rotation,
                     IsOnElevator = state.IsOnElevator,
                     ElevatorOffsetY = state.ElevatorOffsetY,
+                    IsOnBench = state.IsOnBench,
+                    BenchChairIndex = state.BenchChairIndex,
+                    BenchDildoState = state.BenchDildoState,
                 });
             }
         }
@@ -318,10 +522,13 @@ public static class PlacedObjectSyncManager
             if (_spawnedVisuals.TryGetValue(key, out var existing) && existing != null)
             {
                 existing.transform.SetPositionAndRotation(resolvedPos, state.Rotation);
+                var dildoCtrl = existing.GetComponent<RemotePlacedDildoController>();
+                if (dildoCtrl != null)
+                    dildoCtrl.ApplyBenchState(state.IsOnBench, state.BenchChairIndex, state.BenchDildoState, snapBlend: true);
             }
             else
             {
-                SpawnVisualObject(key.PeerId, key.ItemType, resolvedPos, state.Rotation);
+                SpawnVisualObject(key.PeerId, key.ItemType, state);
             }
         }
     }
@@ -366,10 +573,14 @@ public static class PlacedObjectSyncManager
         ClearVisuals();
         _remoteState.Clear();
         _localElevatorOffsets.Clear();
+        _localBenchAttachments.Clear();
+        IsHandlingSitDildoPut = false;
     }
 
-    private static void SpawnVisualObject(ulong peerId, DroppedItemManager.DropItemType itemType, Vector3 position, Quaternion rotation)
+    private static void SpawnVisualObject(ulong peerId, DroppedItemManager.DropItemType itemType, RemotePlacedItemState state)
     {
+        Vector3 position = state.Position;
+        Quaternion rotation = state.Rotation;
         try
         {
             GameObject? prefab = null;
@@ -461,6 +672,55 @@ public static class PlacedObjectSyncManager
                 UnityEngine.Object.DestroyImmediate(ctrl);
             }
 
+            var vanillaDildo = instance.GetComponentInChildren<DildoController>(true);
+            bool hasDildo = vanillaDildo != null;
+            bool dildoIsWall = false;
+            Transform? dildoDirectBone = null;
+            Transform? dildoMeshParent = null;
+            Transform? dildoHeelScaleTarget = null;
+            float dildoInitMeshY = 0f;
+            Quaternion dildoInitLookAtRot = Quaternion.identity;
+            Vector3 dildoInitHeelScale = Vector3.one;
+
+            if (vanillaDildo != null)
+            {
+                dildoIsWall = vanillaDildo.isWall;
+                dildoDirectBone = vanillaDildo.directBone;
+                dildoMeshParent = vanillaDildo.meshParent;
+                dildoHeelScaleTarget = vanillaDildo.heelScaleTarget;
+
+                if (dildoMeshParent != null)
+                    dildoInitMeshY = dildoMeshParent.localPosition.y;
+                if (dildoDirectBone != null)
+                    dildoInitLookAtRot = dildoDirectBone.localRotation;
+                if (dildoHeelScaleTarget != null)
+                    dildoInitHeelScale = dildoHeelScaleTarget.localScale;
+            }
+
+            foreach (var dildo in instance.GetComponentsInChildren<DildoController>(true))
+            {
+                dildo.enabled = false;
+                UnityEngine.Object.DestroyImmediate(dildo);
+            }
+
+            if (hasDildo)
+            {
+                var remoteDildo = instance.AddComponent<RemotePlacedDildoController>();
+                remoteDildo.Initialize(
+                    peerId,
+                    itemType,
+                    dildoIsWall,
+                    dildoDirectBone,
+                    dildoMeshParent,
+                    dildoHeelScaleTarget,
+                    dildoInitMeshY,
+                    dildoInitLookAtRot,
+                    dildoInitHeelScale,
+                    state.IsOnBench,
+                    state.BenchChairIndex,
+                    state.BenchDildoState);
+            }
+
             instance.SetActive(true);
 
             _spawnedVisuals[key] = instance;
@@ -509,6 +769,9 @@ public static class PlacedObjectSyncManager
                 Rotation = packet.Rotation,
                 IsOnElevator = packet.IsOnElevator,
                 ElevatorOffsetY = packet.ElevatorOffsetY,
+                IsOnBench = packet.IsOnBench,
+                BenchChairIndex = packet.BenchChairIndex,
+                BenchDildoState = packet.BenchDildoState,
             };
             _remoteState[key] = state;
 
@@ -516,7 +779,7 @@ public static class PlacedObjectSyncManager
             {
                 Vector3 spawnPos = ResolveWorldPosition(state);
                 state.Position = spawnPos;
-                SpawnVisualObject(peerId, packet.ItemType, spawnPos, packet.Rotation);
+                SpawnVisualObject(peerId, packet.ItemType, state);
             }
             else
             {
@@ -526,6 +789,57 @@ public static class PlacedObjectSyncManager
         catch (Exception ex)
         {
             Plugin.Log.LogError($"[PlacedObjectSync] Error in HandlePacketPlacedObjectSpawn: {ex}");
+        }
+    }
+
+    [PacketListener(PacketTarget.Both, PacketFlags.IgnoreSelf)]
+    private static void HandlePacketPlacedObjectUpdate(ulong senderPeerId, PacketPlacedObjectUpdate packet)
+    {
+        try
+        {
+            ulong peerId = packet.PeerId != 0 ? packet.PeerId : senderPeerId;
+            if (peerId == NetworkManager.LocalPeerId)
+                return;
+
+            var key = (peerId, packet.ItemType);
+            if (!_remoteState.TryGetValue(key, out var state))
+            {
+                state = new RemotePlacedItemState();
+                _remoteState[key] = state;
+            }
+
+            state.Stage = packet.Stage;
+            state.Position = packet.Position;
+            state.Rotation = packet.Rotation;
+            state.IsOnBench = packet.IsOnBench;
+            state.BenchChairIndex = packet.BenchChairIndex;
+            state.BenchDildoState = packet.BenchDildoState;
+
+            if (InGameManager.Instance != null && packet.Stage == NetworkManager.LocalStage && packet.Stage != StageType.None)
+            {
+                Vector3 resolvedPos = ResolveWorldPosition(state);
+                state.Position = resolvedPos;
+
+                if (_spawnedVisuals.TryGetValue(key, out var existing) && existing != null)
+                {
+                    existing.transform.SetPositionAndRotation(resolvedPos, state.Rotation);
+                    var dildoCtrl = existing.GetComponent<RemotePlacedDildoController>();
+                    if (dildoCtrl != null)
+                        dildoCtrl.ApplyBenchState(state.IsOnBench, state.BenchChairIndex, state.BenchDildoState, snapBlend: false);
+                }
+                else
+                {
+                    SpawnVisualObject(peerId, packet.ItemType, state);
+                }
+            }
+            else
+            {
+                DestroyVisual(peerId, packet.ItemType);
+            }
+        }
+        catch (Exception ex)
+        {
+            Plugin.Log.LogError($"[PlacedObjectSync] Error in HandlePacketPlacedObjectUpdate: {ex}");
         }
     }
 
@@ -584,6 +898,9 @@ public static class PlacedObjectSyncManager
                     Rotation = item.Rotation,
                     IsOnElevator = item.IsOnElevator,
                     ElevatorOffsetY = item.ElevatorOffsetY,
+                    IsOnBench = item.IsOnBench,
+                    BenchChairIndex = item.BenchChairIndex,
+                    BenchDildoState = item.BenchDildoState,
                 };
             }
 
