@@ -4,6 +4,7 @@ using ExposureUnnoticed2.Master.Stage;
 using ExposureUnnoticed2.Object3D.NPC.Script;
 using ExposureUnnoticed2.Object3D.NPC.Script.State;
 using ExposureUnnoticed2.Object3D.Player.Scripts;
+using ExposureUnnoticed2.Object3D.RoutePoint;
 using ExposureUnnoticed2.Object3D.ScenePlops.ChairSitController;
 using ExposureUnnoticed2.Scripts.InGame;
 using SFM.Multiplayer.Attributes;
@@ -28,7 +29,16 @@ public static class NpcSyncManager
         public NpcController Controller = null!;
         public NpcSpawnData SpawnData;
 
-        // Non-owner interpolation targets
+        // Owner motion delta & mirrored animation state
+        public Vector3 LastSentPosition;
+        public float LastSentTime;
+        public bool HasSentMotion;
+        public NpcAnimBoolFlags AnimBoolFlags;
+        public int ActionStateHash;
+        public float ActionNormalizedTime;
+        public float MotionSpeed = 1f;
+
+        // Non-owner interpolation & animation targets
         public Vector3 TargetPosition;
         public float TargetRotationY;
         public Vector3 TargetVelocity;
@@ -36,10 +46,16 @@ public static class NpcSyncManager
         public Vector3 TargetAvatarLocalPosition;
         public bool HasMotionSample;
         public float LastPacketTime;
+        public float LastAnimTriggerTime;
+        public bool WasAnimActive;
     }
 
     private const float MotionSendInterval = 1f / 18f; // ~18 Hz
     private const float PositionSnapThresholdSqr = 9f; // 3m snap threshold
+    private const float StationarySpeedThreshold = 0.02f;
+    private const float StationaryVelocitySqrThreshold = 0.0004f; // (0.02 m/s)^2
+    private const float StationaryPositionDeadzoneSqr = 0.000004f; // (2 mm)^2
+    private const float ActionReconcileGraceSeconds = 0.35f;
 
     private static readonly Dictionary<int, TrackedNpc> _netIdToNpc = new();
     private static readonly Dictionary<IntPtr, TrackedNpc> _ptrToTracked = new();
@@ -606,6 +622,35 @@ public static class NpcSyncManager
         return Quaternion.Inverse(Quaternion.LookRotation(forward, Vector3.up)) * worldOffset;
     }
 
+    public static bool IsNpcOwner(NpcController? npc)
+        => !NetworkManager.IsConnected || StageOwnershipManager.IsLocalStageOwner;
+
+    public static int PackAnimAction(NpcAnimActionKind kind, int subValue = 0)
+        => ((int)kind & 0xFF) | (subValue << 8);
+
+    private static void UnpackAnimAction(int raw, out NpcAnimActionKind kind, out int subValue)
+    {
+        kind = (NpcAnimActionKind)(raw & 0xFF);
+        subValue = raw >> 8;
+    }
+
+    public static void OnNpcAnimAction(NpcController? npc, NpcAnimActionKind kind, int subValue = 0, float floatArg = 0f)
+    {
+        if (!NetworkManager.IsConnected || IsApplyingRemoteState || !StageOwnershipManager.IsLocalStageOwner || npc == null)
+            return;
+        if (!TryGetNetId(npc, out int netId))
+            return;
+
+        if (_netIdToNpc.TryGetValue(netId, out var tracked))
+        {
+            UpdateTrackedFlagsForAction(ref tracked.AnimBoolFlags, ref tracked.MotionSpeed, kind, subValue, floatArg);
+            if (IsTriggerActionKind(kind))
+                tracked.LastAnimTriggerTime = Time.unscaledTime;
+        }
+
+        SendAnimationEvent(netId, NpcAnimEventKind.AnimAction, PackAnimAction(kind, subValue), floatArg);
+    }
+
     public static void SendAnimationEvent(int netId, NpcAnimEventKind kind, int intArg = 0, float floatArg1 = 0f, float floatArg2 = 0f, float floatArg3 = 0f)
     {
         if (!NetworkManager.IsConnected || !StageOwnershipManager.IsLocalStageOwner)
@@ -673,6 +718,11 @@ public static class NpcSyncManager
             inConbiniWait = cState == 2;
         }
 
+        var anim = nca?.NpcAnimationManager;
+        var animFlags = ReadOwnerAnimBoolFlags(npc, _ptrToTracked.TryGetValue(npc.Pointer, out var prevTracked) ? prevTracked.AnimBoolFlags : NpcAnimBoolFlags.None);
+        TryReadLayer1State(anim?.animator, out int actionHash, out float actionNormTime);
+        float motionSpeed = anim?.animator != null ? anim.animator.speed : (sm != null ? sm.MoveSpeedScale : 1f);
+
         return new NpcSpawnData
         {
             NetId = netId,
@@ -697,6 +747,10 @@ public static class NpcSyncManager
             IsSit = sm != null && sm.IsSit,
             ChairActionType = sm != null ? (byte)sm.CurrentChairActionType : (byte)0,
             AvatarLocalPosition = av != null && av.transform != null ? av.transform.localPosition : Vector3.zero,
+            AnimBoolFlags = (uint)animFlags,
+            ActionStateHash = actionHash,
+            ActionNormalizedTime = actionNormTime,
+            MotionSpeed = motionSpeed,
         };
     }
 
@@ -888,10 +942,16 @@ public static class NpcSyncManager
             if (tracked.Controller == null || !tracked.Controller.IsAlive)
                 continue;
 
+            bool stopped = entry.IsStop
+                || entry.MoveSpeed <= StationarySpeedThreshold
+                || entry.Velocity.sqrMagnitude < StationaryVelocitySqrThreshold;
+
             tracked.TargetPosition = entry.Position;
             tracked.TargetRotationY = entry.RotationY;
-            tracked.TargetVelocity = entry.Velocity;
+            tracked.TargetVelocity = stopped ? Vector3.zero : entry.Velocity;
             tracked.TargetMoveSpeed = entry.MoveSpeed;
+            tracked.ActionStateHash = entry.ActionStateHash;
+            tracked.ActionNormalizedTime = entry.ActionNormalizedTime;
             tracked.HasMotionSample = true;
             tracked.LastPacketTime = Time.unscaledTime;
 
@@ -905,13 +965,20 @@ public static class NpcSyncManager
                 ApplyRemoteStateChange(npc, incomingState);
             }
 
+            var incomingFlags = (NpcAnimBoolFlags)entry.AnimBoolFlags;
+            if (incomingFlags != tracked.AnimBoolFlags)
+            {
+                tracked.AnimBoolFlags = incomingFlags;
+                ApplyAnimBoolFlags(npc, incomingFlags);
+            }
+
             var anim = npc.Nca?.NpcAnimationManager;
             if (anim != null)
             {
                 anim.SetSpeed(entry.MoveSpeed);
-                if (anim.animator != null)
+                if (anim.animator != null && anim.animator.gameObject.activeInHierarchy)
                 {
-                    anim.animator.SetBool(NpcAnimationManager.IsSumahoWalk, sm != null && sm.isSumahoWalk);
+                    anim.animator.SetBool(NpcAnimationManager.IsSumahoWalk, (incomingFlags & NpcAnimBoolFlags.IsSumahoWalk) != 0);
                 }
             }
         }
@@ -1015,16 +1082,31 @@ public static class NpcSyncManager
                 if (npc.NpcComponent?.SmartphoneLight != null)
                     npc.NpcComponent.SmartphoneLight.gameObject.SetActive(packet.IntArg != 0);
                 break;
+
+            case NpcAnimEventKind.AnimAction:
+                UnpackAnimAction(packet.IntArg, out var actionKind, out int subValue);
+                ApplySingleAnimAction(npc, tracked, actionKind, subValue, packet.FloatArg1);
+                break;
         }
     }
 
     private static void RegisterTrackedNpc(int netId, NpcController npc, NpcSpawnData data)
     {
+        var initialFlags = (NpcAnimBoolFlags)data.AnimBoolFlags;
+        if (data.IsSit)
+            initialFlags |= NpcAnimBoolFlags.IsSit;
+        if (data.IsSumahoWalk)
+            initialFlags |= NpcAnimBoolFlags.IsSumahoWalk;
+
         var tracked = new TrackedNpc
         {
             NetId = netId,
             Controller = npc,
             SpawnData = data,
+            AnimBoolFlags = initialFlags,
+            ActionStateHash = data.ActionStateHash,
+            ActionNormalizedTime = data.ActionNormalizedTime,
+            MotionSpeed = data.MotionSpeed > 0.01f ? data.MotionSpeed : Mathf.Max(0.1f, data.MoveSpeedScale),
             TargetPosition = data.Position,
             TargetRotationY = data.RotationY,
             TargetAvatarLocalPosition = data.IsSit && data.FixedType == NpcStateModel.FixedType.None
@@ -1073,8 +1155,10 @@ public static class NpcSyncManager
         if (npc.Transform != null)
             npc.Transform.SetPositionAndRotation(data.Position, Quaternion.Euler(0f, data.RotationY, 0f));
 
-        // Disable NavMeshAgent for replicated NPCs while another peer owns the stage
+        // Disable NavMeshAgent and keep Rigidbody kinematic for replicated NPCs while another peer owns the stage
         DisableNavAgentSafely(nca?.NavAgent);
+        if (nca?.Rigidbody != null && !nca.Rigidbody.isKinematic)
+            nca.Rigidbody.isKinematic = true;
 
         if (data.State != NpcStateModel.State.Idle && data.State != NpcStateModel.State.FoundStranger)
         {
@@ -1088,6 +1172,8 @@ public static class NpcSyncManager
             ApplyRemoteChairSitDown(npc, sitTracked, actionType, data.AvatarLocalPosition, snapAvatarOffset: true);
             ApplyRemoteChairAction(npc, sitTracked, actionType, data.AvatarLocalPosition, snapAvatarOffset: true);
         }
+
+        ReapplyPendingAnimState(npc);
 
         if (data.IsConbiniClerk)
         {
@@ -1270,6 +1356,7 @@ public static class NpcSyncManager
         if (_netIdToNpc.Count == 0)
             return;
 
+        float now = Time.unscaledTime;
         _motionScratch.Clear();
         foreach (var tracked in _netIdToNpc.Values)
         {
@@ -1281,28 +1368,63 @@ public static class NpcSyncManager
             var sm = nca?.StateModel;
             var loco = nca?.NpcLocomotion;
             var anim = nca?.NpcAnimationManager;
-            var vel = loco != null ? loco.moveV : Vector3.zero;
-            float spd = anim != null ? anim.GetCurrentMoveSpeed() : vel.magnitude;
+            Vector3 pos = npc.Transform.position;
+            float rawSpd = anim != null ? anim.GetCurrentMoveSpeed() : 0f;
+
+            Vector3 vel = Vector3.zero;
+            if (IsLocomotionVelocityFresh(sm, rawSpd) && loco != null)
+            {
+                vel = loco.moveV;
+            }
+            else if (tracked.HasSentMotion)
+            {
+                float elapsed = now - tracked.LastSentTime;
+                Vector3 delta = pos - tracked.LastSentPosition;
+                if (elapsed > 0.005f && delta.sqrMagnitude > 0.0001f)
+                    vel = Vector3.ClampMagnitude(delta / elapsed, 6f);
+            }
+
+            float spd = anim != null ? rawSpd : vel.magnitude;
+            tracked.LastSentPosition = pos;
+            tracked.LastSentTime = now;
+            tracked.HasSentMotion = true;
+
+            NpcAnimBoolFlags animFlags = ReadOwnerAnimBoolFlags(npc, tracked.AnimBoolFlags);
+            tracked.AnimBoolFlags = animFlags;
+            TryReadLayer1State(anim?.animator, out int actionHash, out float actionNormTime);
+            if (actionHash != 0)
+            {
+                tracked.ActionStateHash = actionHash;
+                tracked.ActionNormalizedTime = actionNormTime;
+            }
+            else
+            {
+                actionHash = tracked.ActionStateHash;
+                actionNormTime = tracked.ActionNormalizedTime;
+            }
 
             _motionScratch.Add(new NpcMotionEntry
             {
                 NetId = tracked.NetId,
-                Position = npc.Transform.position,
+                Position = pos,
                 RotationY = npc.Transform.eulerAngles.y,
                 Velocity = vel,
                 MoveSpeed = spd,
                 State = sm != null ? (byte)sm.CurrentState : (byte)0,
                 IsWalking = spd > 0.05f,
                 IsTurnAround = sm != null && sm.CurrentState == NpcStateModel.State.TurnAround,
-                IsStop = spd <= 0.01f,
+                IsStop = spd <= StationarySpeedThreshold && vel.sqrMagnitude < StationaryVelocitySqrThreshold,
+                AnimBoolFlags = (uint)animFlags,
+                ActionStateHash = actionHash,
+                ActionNormalizedTime = actionNormTime,
             });
         }
 
         if (_motionScratch.Count == 0)
             return;
 
-        // Chunk motion packets cleanly: 33B framing + 40B * 20 = 833B (< 1,023B LiteNetLib cap)
-        const int MaxPerBatch = 20;
+        // Chunk motion packets cleanly: 33B framing + 52B * 15 = 813B (< 1,023B LiteNetLib cap)
+        const int MaxPerBatch = 15;
         for (int offset = 0; offset < _motionScratch.Count; offset += MaxPerBatch)
         {
             int count = Math.Min(MaxPerBatch, _motionScratch.Count - offset);
@@ -1322,6 +1444,7 @@ public static class NpcSyncManager
         float dt = Time.deltaTime;
         float posLerp = 1f - Mathf.Exp(-14f * dt);
         float rotLerp = 1f - Mathf.Exp(-16f * dt);
+        float now = Time.unscaledTime;
 
         foreach (var tracked in _netIdToNpc.Values)
         {
@@ -1334,6 +1457,10 @@ public static class NpcSyncManager
 
             var nca = tracked.Controller.Nca;
             var sm = nca?.StateModel;
+            DisableNavAgentSafely(nca?.NavAgent);
+            if (nca?.Rigidbody != null && !nca.Rigidbody.isKinematic)
+                nca.Rigidbody.isKinematic = true;
+
             if (sm?.CurrentFixedType == NpcStateModel.FixedType.Pinpon)
             {
                 var pinpon = AmbientSyncManager.FindPinponDoorForNpc(tracked.Controller);
@@ -1349,18 +1476,28 @@ public static class NpcSyncManager
             }
             else
             {
-                float extrapDt = Mathf.Min(Time.unscaledTime - tracked.LastPacketTime, 0.12f);
+                bool isMoving = tracked.TargetVelocity.sqrMagnitude >= StationaryVelocitySqrThreshold;
+                float extrapDt = isMoving ? Mathf.Min(now - tracked.LastPacketTime, 0.12f) : 0f;
                 Vector3 desiredPos = tracked.TargetPosition + tracked.TargetVelocity * extrapDt;
+                float distSqr = (desiredPos - tr.position).sqrMagnitude;
 
-                if ((desiredPos - tr.position).sqrMagnitude > PositionSnapThresholdSqr)
-                    tr.position = desiredPos;
+                if (distSqr > PositionSnapThresholdSqr || (!isMoving && distSqr <= StationaryPositionDeadzoneSqr))
+                {
+                    if (tr.position != desiredPos)
+                        tr.position = desiredPos;
+                }
                 else
+                {
                     tr.position = Vector3.Lerp(tr.position, desiredPos, posLerp);
+                }
             }
 
-            Quaternion currentRot = tr.rotation;
             Quaternion targetRot = Quaternion.Euler(0f, tracked.TargetRotationY, 0f);
-            tr.rotation = Quaternion.Slerp(currentRot, targetRot, rotLerp);
+            if (Mathf.Abs(Mathf.DeltaAngle(tr.eulerAngles.y, tracked.TargetRotationY)) <= 0.05f)
+                tr.rotation = targetRot;
+            else
+                tr.rotation = Quaternion.Slerp(tr.rotation, targetRot, rotLerp);
+
             if (sm == null || sm.CurrentFixedType == NpcStateModel.FixedType.None)
             {
                 var avTransform = nca?.AvatarComponent?.transform;
@@ -1383,7 +1520,360 @@ public static class NpcSyncManager
             var anim = nca?.NpcAnimationManager;
             if (tracked.TargetMoveSpeed <= 0.01f && anim?.speed != null && anim.speed.Target > 0.01f)
                 anim.SetSpeed(0f);
+
+            // Re-apply buffered animations when culled Animator becomes active, and reconcile Layer 1 state
+            var animator = anim?.animator;
+            bool animActive = animator != null && animator.gameObject.activeInHierarchy;
+            if (animActive && !tracked.WasAnimActive)
+            {
+                ReapplyPendingAnimState(tracked.Controller);
+            }
+            else if (animActive && tracked.ActionStateHash != 0 && (now - tracked.LastAnimTriggerTime) > ActionReconcileGraceSeconds)
+            {
+                if (TryReadLayer1State(animator, out int currentHash, out _) && currentHash != tracked.ActionStateHash)
+                {
+                    animator!.Play(tracked.ActionStateHash, 1, tracked.ActionNormalizedTime);
+                    EnsureAnimatorEvaluatedIfNeeded(animator);
+                }
+            }
+            tracked.WasAnimActive = animActive;
         }
+    }
+
+    public static void ReapplyPendingAnimState(NpcController? npc)
+    {
+        if (npc == null || !npc.IsAlive || !_ptrToTracked.TryGetValue(npc.Pointer, out var tracked))
+            return;
+
+        ApplyAnimBoolFlags(npc, tracked.AnimBoolFlags);
+
+        var animator = npc.Nca?.NpcAnimationManager?.animator;
+        if (animator == null || !animator.gameObject.activeInHierarchy)
+            return;
+
+        if (tracked.MotionSpeed > 0.01f)
+            animator.speed = tracked.MotionSpeed;
+
+        if (tracked.ActionStateHash != 0)
+            animator.Play(tracked.ActionStateHash, 1, tracked.ActionNormalizedTime);
+
+        EnsureAnimatorEvaluatedIfNeeded(animator);
+    }
+
+    private static bool IsLocomotionVelocityFresh(NpcStateModel? sm, float moveSpeed)
+    {
+        if (moveSpeed <= StationarySpeedThreshold)
+            return false;
+        if (sm == null)
+            return true;
+
+        return sm.CurrentState switch
+        {
+            NpcStateModel.State.Idle => true,
+            NpcStateModel.State.TraceSexPlayer => true,
+            NpcStateModel.State.Interact => sm.CurrentRouteInteractType == RouteInteractType.Toilet
+                || sm.CurrentRouteInteractType == RouteInteractType.FashionShopRoomWait
+                || sm.CurrentRouteInteractType == RouteInteractType.CoinLaundry,
+            _ => false,
+        };
+    }
+
+    private static bool IsTriggerActionKind(NpcAnimActionKind kind)
+    {
+        return kind switch
+        {
+            NpcAnimActionKind.BuyMachine or NpcAnimActionKind.UsePost or NpcAnimActionKind.UseWasher
+                or NpcAnimActionKind.HandOver or NpcAnimActionKind.StandSmartphone or NpcAnimActionKind.ConbiniTakeGoods
+                or NpcAnimActionKind.ConbiniCrouch or NpcAnimActionKind.ConbiniStand or NpcAnimActionKind.ConbiniShinadashi
+                or NpcAnimActionKind.NoAction or NpcAnimActionKind.NpcTalk or NpcAnimActionKind.SitSleep
+                or NpcAnimActionKind.SitBook or NpcAnimActionKind.SitSumaho or NpcAnimActionKind.OpenToiletDoorOutside
+                or NpcAnimActionKind.OpenToiletDoorInside or NpcAnimActionKind.CloseToiletDoor or NpcAnimActionKind.Pinpon => true,
+            _ => false,
+        };
+    }
+
+    private static NpcAnimBoolFlags ReadOwnerAnimBoolFlags(NpcController npc, NpcAnimBoolFlags baseFlags)
+    {
+        var nca = npc.Nca;
+        var sm = nca?.StateModel;
+        var nc = npc.NpcComponent;
+        var animator = nca?.NpcAnimationManager?.animator;
+
+        NpcAnimBoolFlags flags = baseFlags;
+        SetFlag(ref flags, NpcAnimBoolFlags.IsSumahoWalk, sm != null && sm.isSumahoWalk);
+        SetFlag(ref flags, NpcAnimBoolFlags.IsSit, sm != null && sm.IsSit);
+        SetFlag(ref flags, NpcAnimBoolFlags.IsFoundStranger, sm != null && sm.CurrentState == NpcStateModel.State.FoundStranger);
+        SetFlag(ref flags, NpcAnimBoolFlags.SmartphoneActive, nc?.Smartphone != null && nc.Smartphone.gameObject.activeSelf);
+        SetFlag(ref flags, NpcAnimBoolFlags.SmartphoneLightActive, nc?.SmartphoneLight != null && nc.SmartphoneLight.gameObject.activeSelf);
+        SetFlag(ref flags, NpcAnimBoolFlags.BookActive, nc?.Book != null && nc.Book.gameObject.activeSelf);
+        SetFlag(ref flags, NpcAnimBoolFlags.ConbiniScannerActive, nca?.AvatarComponent?.ConbiniScanner != null && nca.AvatarComponent.ConbiniScanner.gameObject.activeSelf);
+
+        if (animator != null && animator.gameObject.activeInHierarchy)
+        {
+            SetFlag(ref flags, NpcAnimBoolFlags.Wait, animator.GetBool("Wait"));
+            SetFlag(ref flags, NpcAnimBoolFlags.OverrideIdle, animator.GetBool("OverrideIdle"));
+            SetFlag(ref flags, NpcAnimBoolFlags.IsWorry, animator.GetBool("IsWorry"));
+            SetFlag(ref flags, NpcAnimBoolFlags.RegiScan, animator.GetBool("RegiScan"));
+            SetFlag(ref flags, NpcAnimBoolFlags.IsAwake, animator.GetBool("IsAwake"));
+            SetFlag(ref flags, NpcAnimBoolFlags.MalePeeing, animator.GetBool("MalePeeing"));
+            SetFlag(ref flags, NpcAnimBoolFlags.HandWash, animator.GetBool("HandWash"));
+            SetFlag(ref flags, NpcAnimBoolFlags.ExitActionState, animator.GetBool("ExitActionState"));
+        }
+
+        return flags;
+    }
+
+    private static void SetFlag(ref NpcAnimBoolFlags flags, NpcAnimBoolFlags bit, bool enabled)
+    {
+        if (enabled)
+            flags |= bit;
+        else
+            flags &= ~bit;
+    }
+
+    private static void UpdateTrackedFlagsForAction(
+        ref NpcAnimBoolFlags flags,
+        ref float motionSpeed,
+        NpcAnimActionKind kind,
+        int subValue,
+        float floatArg)
+    {
+        bool val = subValue != 0;
+        switch (kind)
+        {
+            case NpcAnimActionKind.Wait:
+                SetFlag(ref flags, NpcAnimBoolFlags.Wait, val);
+                break;
+            case NpcAnimActionKind.OverrideIdle:
+                SetFlag(ref flags, NpcAnimBoolFlags.OverrideIdle, val);
+                break;
+            case NpcAnimActionKind.IsWorry:
+                SetFlag(ref flags, NpcAnimBoolFlags.IsWorry, val);
+                break;
+            case NpcAnimActionKind.ConbiniRegiScan:
+                SetFlag(ref flags, NpcAnimBoolFlags.RegiScan, val);
+                break;
+            case NpcAnimActionKind.MalePeeing:
+                SetFlag(ref flags, NpcAnimBoolFlags.MalePeeing, val);
+                break;
+            case NpcAnimActionKind.HandWash:
+                SetFlag(ref flags, NpcAnimBoolFlags.HandWash, val);
+                break;
+            case NpcAnimActionKind.SleepAwake:
+                SetFlag(ref flags, NpcAnimBoolFlags.IsAwake, val);
+                break;
+            case NpcAnimActionKind.IsSit:
+                SetFlag(ref flags, NpcAnimBoolFlags.IsSit, val);
+                break;
+            case NpcAnimActionKind.SmartphoneProp:
+                SetFlag(ref flags, NpcAnimBoolFlags.SmartphoneActive, val);
+                break;
+            case NpcAnimActionKind.FoundStranger:
+                SetFlag(ref flags, NpcAnimBoolFlags.IsFoundStranger, val);
+                break;
+            case NpcAnimActionKind.MotionSpeed:
+                if (floatArg > 0.01f)
+                    motionSpeed = floatArg;
+                break;
+        }
+    }
+
+    private static void ApplyAnimBoolFlags(NpcController npc, NpcAnimBoolFlags flags)
+    {
+        var nca = npc.Nca;
+        var sm = nca?.StateModel;
+        var nc = npc.NpcComponent;
+        var anim = nca?.NpcAnimationManager;
+        var animator = anim?.animator;
+
+        if (sm != null)
+        {
+            sm.isSumahoWalk = (flags & NpcAnimBoolFlags.IsSumahoWalk) != 0;
+            sm.IsSit = (flags & NpcAnimBoolFlags.IsSit) != 0;
+        }
+
+        if (nc != null)
+        {
+            if (nc.Smartphone != null)
+            {
+                bool showPhone = (flags & NpcAnimBoolFlags.SmartphoneActive) != 0 || sm?.isSumahoWalk == true;
+                if (nc.Smartphone.gameObject.activeSelf != showPhone)
+                    nc.Smartphone.gameObject.SetActive(showPhone);
+            }
+            if (nc.SmartphoneLight != null)
+            {
+                bool showLight = (flags & NpcAnimBoolFlags.SmartphoneLightActive) != 0;
+                if (nc.SmartphoneLight.gameObject.activeSelf != showLight)
+                    nc.SmartphoneLight.gameObject.SetActive(showLight);
+            }
+            if (nc.Book != null)
+            {
+                bool showBook = (flags & NpcAnimBoolFlags.BookActive) != 0;
+                if (nc.Book.gameObject.activeSelf != showBook)
+                    nc.Book.gameObject.SetActive(showBook);
+            }
+        }
+
+        var scanner = nca?.AvatarComponent?.ConbiniScanner;
+        if (scanner != null)
+        {
+            bool showScanner = (flags & NpcAnimBoolFlags.ConbiniScannerActive) != 0;
+            if (scanner.gameObject.activeSelf != showScanner)
+                scanner.gameObject.SetActive(showScanner);
+        }
+
+        if (animator != null && animator.gameObject.activeInHierarchy)
+        {
+            animator.SetBool(NpcAnimationManager.Wait, (flags & NpcAnimBoolFlags.Wait) != 0);
+            animator.SetBool(NpcAnimationManager.OverrideIdle, (flags & NpcAnimBoolFlags.OverrideIdle) != 0);
+            animator.SetBool(NpcAnimationManager.IsWorry, (flags & NpcAnimBoolFlags.IsWorry) != 0);
+            animator.SetBool(NpcAnimationManager.RegiScan, (flags & NpcAnimBoolFlags.RegiScan) != 0);
+            animator.SetBool(NpcAnimationManager.IsSumahoWalk, (flags & NpcAnimBoolFlags.IsSumahoWalk) != 0);
+            animator.SetBool(NpcAnimationManager.IsSit, (flags & NpcAnimBoolFlags.IsSit) != 0);
+            animator.SetBool(NpcAnimationManager.IsAwake, (flags & NpcAnimBoolFlags.IsAwake) != 0);
+            animator.SetBool(NpcAnimationManager.MalePeeing, (flags & NpcAnimBoolFlags.MalePeeing) != 0);
+            animator.SetBool(NpcAnimationManager.HandWash, (flags & NpcAnimBoolFlags.HandWash) != 0);
+            animator.SetBool(NpcAnimationManager.ExitActionState, (flags & NpcAnimBoolFlags.ExitActionState) != 0);
+            EnsureAnimatorEvaluatedIfNeeded(animator);
+        }
+    }
+
+    private static void ApplySingleAnimAction(
+        NpcController npc,
+        TrackedNpc tracked,
+        NpcAnimActionKind kind,
+        int subValue,
+        float floatArg)
+    {
+        UpdateTrackedFlagsForAction(ref tracked.AnimBoolFlags, ref tracked.MotionSpeed, kind, subValue, floatArg);
+        if (IsTriggerActionKind(kind))
+            tracked.LastAnimTriggerTime = Time.unscaledTime;
+
+        var nca = npc.Nca;
+        var anim = nca?.NpcAnimationManager;
+        var animator = anim?.animator;
+
+        if (kind == NpcAnimActionKind.SmartphoneProp)
+        {
+            if (npc.NpcComponent?.Smartphone != null)
+                npc.NpcComponent.Smartphone.gameObject.SetActive(subValue != 0);
+            return;
+        }
+
+        if (anim == null || animator == null || !animator.gameObject.activeInHierarchy)
+            return;
+
+        switch (kind)
+        {
+            case NpcAnimActionKind.BuyMachine:
+                anim.SetBuyMachine();
+                break;
+            case NpcAnimActionKind.UsePost:
+                anim.SetUsePost();
+                break;
+            case NpcAnimActionKind.UseWasher:
+                anim.SetUseWasher();
+                break;
+            case NpcAnimActionKind.HandOver:
+                anim.SetHandOver();
+                break;
+            case NpcAnimActionKind.StandSmartphone:
+                anim.SetStandSmartphone();
+                break;
+            case NpcAnimActionKind.ConbiniTakeGoods:
+                anim.SetConbiniTakeGoods();
+                break;
+            case NpcAnimActionKind.ConbiniCrouch:
+                anim.SetConbiniCrouch();
+                break;
+            case NpcAnimActionKind.ConbiniStand:
+                anim.SetConbiniStand();
+                break;
+            case NpcAnimActionKind.ConbiniShinadashi:
+                anim.SetConbiniShinadashi();
+                break;
+            case NpcAnimActionKind.NoAction:
+                anim.SetNoAction();
+                break;
+            case NpcAnimActionKind.ForceExitActionState:
+                anim.ForceExitActionState();
+                break;
+            case NpcAnimActionKind.Wait:
+                anim.SetWait(subValue != 0);
+                break;
+            case NpcAnimActionKind.OverrideIdle:
+                anim.SetOverrideIdle(subValue != 0);
+                break;
+            case NpcAnimActionKind.IsWorry:
+                anim.SetIsWorry(subValue != 0);
+                break;
+            case NpcAnimActionKind.ConbiniRegiScan:
+                anim.SetConbiniRegiScan(subValue != 0);
+                break;
+            case NpcAnimActionKind.MalePeeing:
+                anim.SetMalePeeing(subValue != 0);
+                break;
+            case NpcAnimActionKind.HandWash:
+                anim.SetHandWash(subValue != 0);
+                break;
+            case NpcAnimActionKind.NpcTalk:
+                anim.SetNpcTalk(subValue);
+                break;
+            case NpcAnimActionKind.SitSleep:
+                anim.SetSitSleep();
+                break;
+            case NpcAnimActionKind.SleepAwake:
+                anim.SetSleepAwake(subValue != 0);
+                break;
+            case NpcAnimActionKind.SitBook:
+                anim.SetSitBook();
+                break;
+            case NpcAnimActionKind.SitSumaho:
+                anim.SetSitSumaho();
+                break;
+            case NpcAnimActionKind.IsSit:
+                anim.SetIsSit(subValue != 0);
+                break;
+            case NpcAnimActionKind.OpenToiletDoorOutside:
+                anim.SetOpenToiletDoorFromOutside();
+                break;
+            case NpcAnimActionKind.OpenToiletDoorInside:
+                anim.SetOpenToiletDoorFromInside();
+                break;
+            case NpcAnimActionKind.CloseToiletDoor:
+                anim.SetCloseToiletDoor();
+                break;
+            case NpcAnimActionKind.Pinpon:
+                anim.SetPinpon((subValue & 1) != 0, floatArg, (subValue & 2) != 0);
+                break;
+            case NpcAnimActionKind.MotionSpeed:
+                anim.SetMotionSpeed(floatArg);
+                break;
+            case NpcAnimActionKind.FoundStranger:
+                anim.SetFoundStranger(subValue != 0);
+                break;
+        }
+
+        EnsureAnimatorEvaluatedIfNeeded(animator);
+    }
+
+    private static bool TryReadLayer1State(Animator? animator, out int stateHash, out float normTime)
+    {
+        stateHash = 0;
+        normTime = 0f;
+        if (animator == null || !animator.gameObject.activeInHierarchy)
+            return false;
+
+        var info = animator.GetCurrentAnimatorStateInfo(1);
+        stateHash = info.m_FullPath;
+        normTime = info.m_NormalizedTime;
+        return stateHash != 0;
+    }
+
+    private static void EnsureAnimatorEvaluatedIfNeeded(Animator? animator)
+    {
+        if (animator != null && animator.gameObject.activeInHierarchy && !animator.enabled)
+            animator.Update(0f);
     }
 
     private static void PruneDeadTrackedNpcs()

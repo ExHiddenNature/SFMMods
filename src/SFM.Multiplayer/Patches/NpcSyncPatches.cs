@@ -2,6 +2,7 @@ using System;
 using ExposureUnnoticed2.Object3D.NPC.Script;
 using ExposureUnnoticed2.Object3D.NPC.Script.State;
 using ExposureUnnoticed2.Object3D.Player.Scripts;
+using ExposureUnnoticed2.Object3D.RoutePoint;
 using ExposureUnnoticed2.ObjectUI.MissionFailedPanel;
 using ExposureUnnoticed2.Scripts.Base;
 using ExposureUnnoticed2.Scripts.InGame;
@@ -363,22 +364,102 @@ public static class NpcSyncPatches
         return false;
     }
 
+    [HarmonyPatch(typeof(NpcInteractState), nameof(NpcInteractState.OnEnter))]
+    [HarmonyPostfix]
+    public static void NpcInteractState_OnEnter_Postfix(NpcInteractState __instance)
+    {
+        if (!NetworkManager.IsConnected || !StageOwnershipManager.IsLocalStageOwner || __instance?.nca == null)
+            return;
+
+        var sm = __instance.nca.StateModel;
+        var npc = __instance.nca.NpcController;
+        if (sm == null || npc == null)
+            return;
+
+        // NpcInteractState invokes Animator.SetTriggerID / GameObject.SetActive directly for these types
+        switch (sm.CurrentRouteInteractType)
+        {
+            case RouteInteractType.StandSmartphone:
+                NpcSyncManager.OnNpcAnimAction(npc, NpcAnimActionKind.SmartphoneProp, 1);
+                NpcSyncManager.OnNpcAnimAction(npc, NpcAnimActionKind.StandSmartphone);
+                break;
+            case RouteInteractType.ConbiniShinadashi:
+                if (!sm.IsComeBackInteractFromFoundStranger)
+                    NpcSyncManager.OnNpcAnimAction(npc, NpcAnimActionKind.ConbiniCrouch);
+                break;
+            case RouteInteractType.MansionPostReceive:
+                if (!sm.IsComeBackInteractFromFoundStranger)
+                    NpcSyncManager.OnNpcAnimAction(npc, NpcAnimActionKind.UsePost);
+                break;
+            case RouteInteractType.ConbiniRegiCustomer:
+                if (!sm.IsComeBackInteractFromFoundStranger)
+                    NpcSyncManager.OnNpcAnimAction(npc, NpcAnimActionKind.HandOver);
+                break;
+        }
+    }
+
     [HarmonyPatch(typeof(NpcInteractState), nameof(NpcInteractState.OnUpdate))]
     [HarmonyPrefix]
-    public static bool NpcInteractState_OnUpdate_Prefix()
+    public static bool NpcInteractState_OnUpdate_Prefix(NpcInteractState __instance, out int __state)
     {
+        __state = __instance != null ? __instance.statePhase : 0;
         return ShouldRunLocalNpcAi();
+    }
+
+    [HarmonyPatch(typeof(NpcInteractState), nameof(NpcInteractState.OnUpdate))]
+    [HarmonyPostfix]
+    public static void NpcInteractState_OnUpdate_Postfix(NpcInteractState __instance, int __state)
+    {
+        if (!NetworkManager.IsConnected || !StageOwnershipManager.IsLocalStageOwner || __instance?.nca == null)
+            return;
+
+        if (__state != 0 || __instance.statePhase != 1)
+            return;
+
+        var sm = __instance.nca.StateModel;
+        var npc = __instance.nca.NpcController;
+        if (sm == null || npc == null)
+            return;
+
+        switch (sm.CurrentRouteInteractType)
+        {
+            case RouteInteractType.ConbiniShinadashi:
+                NpcSyncManager.OnNpcAnimAction(npc, NpcAnimActionKind.ConbiniStand);
+                break;
+            case RouteInteractType.ConbiniProductPick:
+                NpcSyncManager.OnNpcAnimAction(npc, NpcAnimActionKind.ConbiniTakeGoods);
+                break;
+        }
     }
 
     [HarmonyPatch(typeof(NpcInteractState), nameof(NpcInteractState.OnExit))]
     [HarmonyPrefix]
-    public static bool NpcInteractState_OnExit_Prefix(NpcInteractState __instance)
+    public static bool NpcInteractState_OnExit_Prefix(NpcInteractState __instance, out RouteInteractType __state)
     {
+        __state = __instance?.nca?.StateModel != null
+            ? __instance.nca.StateModel.CurrentRouteInteractType
+            : RouteInteractType.None;
+
         if (ShouldRunLocalNpcAi())
             return true;
 
         NpcSyncManager.DisableNavAgentSafely(__instance?.nca?.NavAgent);
         return false;
+    }
+
+    [HarmonyPatch(typeof(NpcInteractState), nameof(NpcInteractState.OnExit))]
+    [HarmonyPostfix]
+    public static void NpcInteractState_OnExit_Postfix(NpcInteractState __instance, RouteInteractType __state)
+    {
+        if (!NetworkManager.IsConnected || !StageOwnershipManager.IsLocalStageOwner || __instance?.nca == null)
+            return;
+
+        if (__state == RouteInteractType.StandSmartphone)
+        {
+            var npc = __instance.nca.NpcController;
+            NpcSyncManager.OnNpcAnimAction(npc, NpcAnimActionKind.SmartphoneProp, 0);
+            NpcSyncManager.OnNpcAnimAction(npc, NpcAnimActionKind.NoAction);
+        }
     }
 
     [HarmonyPatch(typeof(NpcChairSubState), nameof(NpcChairSubState.OnEnter))]
@@ -655,6 +736,211 @@ public static class NpcSyncPatches
         if (npc != null)
             NpcSyncManager.OnNpcStaggerTriggered(npc, direct);
     }
+
+    // -------------------------------------------------------------------------
+    // Non-Owner Transform / Delayed Init Guards
+    // -------------------------------------------------------------------------
+
+    [HarmonyPatch(typeof(NpcController), nameof(NpcController.OnAnimatorMove))]
+    [HarmonyPrefix]
+    public static bool NpcController_OnAnimatorMove_Prefix()
+        => ShouldRunLocalNpcAi();
+
+    [HarmonyPatch(typeof(NpcAvatarComponent), nameof(NpcAvatarComponent.OnAnimatorMove))]
+    [HarmonyPrefix]
+    public static bool NpcAvatarComponent_OnAnimatorMove_Prefix()
+        => ShouldRunLocalNpcAi();
+
+    [HarmonyPatch(typeof(NpcCollisionCorrecter), nameof(NpcCollisionCorrecter.CollisionCorrect))]
+    [HarmonyPrefix]
+    public static bool NpcCollisionCorrecter_CollisionCorrect_Prefix()
+        => ShouldRunLocalNpcAi();
+
+    [HarmonyPatch(typeof(NpcAnimationManager.__c__DisplayClass54_0), nameof(NpcAnimationManager.__c__DisplayClass54_0._Initialize_b__0))]
+    [HarmonyPostfix]
+    public static void NpcAnimationManager_DelayedRebind_Postfix(NpcAnimationManager.__c__DisplayClass54_0 __instance)
+    {
+        if (!NetworkManager.IsConnected || StageOwnershipManager.IsLocalStageOwner)
+            return;
+
+        var npc = __instance?.nca?.NpcController;
+        if (npc != null)
+            NpcSyncManager.ReapplyPendingAnimState(npc);
+    }
+
+    [HarmonyPatch(typeof(NpcController.__c__DisplayClass51_0), nameof(NpcController.__c__DisplayClass51_0._AdditionalInitializeForFixAction_b__0))]
+    [HarmonyPostfix]
+    public static void NpcController_DelayedFixAction_Postfix(NpcController.__c__DisplayClass51_0 __instance)
+    {
+        if (!NetworkManager.IsConnected || StageOwnershipManager.IsLocalStageOwner)
+            return;
+
+        var npc = __instance?.npc ?? __instance?.__4__this;
+        if (npc == null)
+            return;
+
+        NpcSyncManager.DisableNavAgentSafely(npc.Nca?.NavAgent);
+        NpcSyncManager.ReapplyPendingAnimState(npc);
+    }
+
+    // -------------------------------------------------------------------------
+    // Stage Owner NpcAnimationManager Action Replication
+    // -------------------------------------------------------------------------
+
+    private static void EmitOwnerAnim(NpcAnimationManager? instance, NpcAnimActionKind kind, int subValue = 0, float floatArg = 0f)
+    {
+        if (!NetworkManager.IsConnected || !StageOwnershipManager.IsLocalStageOwner || NpcSyncManager.IsApplyingRemoteState)
+            return;
+
+        var npc = instance?.nca?.NpcController;
+        if (npc != null)
+            NpcSyncManager.OnNpcAnimAction(npc, kind, subValue, floatArg);
+    }
+
+    [HarmonyPatch(typeof(NpcAnimationManager), nameof(NpcAnimationManager.ForceExitActionState))]
+    [HarmonyPostfix]
+    public static void NpcAnimationManager_ForceExitActionState_Postfix(NpcAnimationManager __instance)
+        => EmitOwnerAnim(__instance, NpcAnimActionKind.ForceExitActionState);
+
+    [HarmonyPatch(typeof(NpcAnimationManager), nameof(NpcAnimationManager.SetBuyMachine))]
+    [HarmonyPostfix]
+    public static void NpcAnimationManager_SetBuyMachine_Postfix(NpcAnimationManager __instance)
+        => EmitOwnerAnim(__instance, NpcAnimActionKind.BuyMachine);
+
+    [HarmonyPatch(typeof(NpcAnimationManager), nameof(NpcAnimationManager.SetUsePost))]
+    [HarmonyPostfix]
+    public static void NpcAnimationManager_SetUsePost_Postfix(NpcAnimationManager __instance)
+        => EmitOwnerAnim(__instance, NpcAnimActionKind.UsePost);
+
+    [HarmonyPatch(typeof(NpcAnimationManager), nameof(NpcAnimationManager.SetUseWasher))]
+    [HarmonyPostfix]
+    public static void NpcAnimationManager_SetUseWasher_Postfix(NpcAnimationManager __instance)
+        => EmitOwnerAnim(__instance, NpcAnimActionKind.UseWasher);
+
+    [HarmonyPatch(typeof(NpcAnimationManager), nameof(NpcAnimationManager.SetHandOver))]
+    [HarmonyPostfix]
+    public static void NpcAnimationManager_SetHandOver_Postfix(NpcAnimationManager __instance)
+        => EmitOwnerAnim(__instance, NpcAnimActionKind.HandOver);
+
+    [HarmonyPatch(typeof(NpcAnimationManager), nameof(NpcAnimationManager.SetMalePeeing))]
+    [HarmonyPostfix]
+    public static void NpcAnimationManager_SetMalePeeing_Postfix(NpcAnimationManager __instance, bool isPee)
+        => EmitOwnerAnim(__instance, NpcAnimActionKind.MalePeeing, isPee ? 1 : 0);
+
+    [HarmonyPatch(typeof(NpcAnimationManager), nameof(NpcAnimationManager.SetHandWash))]
+    [HarmonyPostfix]
+    public static void NpcAnimationManager_SetHandWash_Postfix(NpcAnimationManager __instance, bool isWash)
+        => EmitOwnerAnim(__instance, NpcAnimActionKind.HandWash, isWash ? 1 : 0);
+
+    [HarmonyPatch(typeof(NpcAnimationManager), nameof(NpcAnimationManager.SetStandSmartphone))]
+    [HarmonyPostfix]
+    public static void NpcAnimationManager_SetStandSmartphone_Postfix(NpcAnimationManager __instance)
+        => EmitOwnerAnim(__instance, NpcAnimActionKind.StandSmartphone);
+
+    [HarmonyPatch(typeof(NpcAnimationManager), nameof(NpcAnimationManager.SetConbiniTakeGoods))]
+    [HarmonyPostfix]
+    public static void NpcAnimationManager_SetConbiniTakeGoods_Postfix(NpcAnimationManager __instance)
+        => EmitOwnerAnim(__instance, NpcAnimActionKind.ConbiniTakeGoods);
+
+    [HarmonyPatch(typeof(NpcAnimationManager), nameof(NpcAnimationManager.SetNoAction))]
+    [HarmonyPostfix]
+    public static void NpcAnimationManager_SetNoAction_Postfix(NpcAnimationManager __instance)
+        => EmitOwnerAnim(__instance, NpcAnimActionKind.NoAction);
+
+    [HarmonyPatch(typeof(NpcAnimationManager), nameof(NpcAnimationManager.SetWait))]
+    [HarmonyPostfix]
+    public static void NpcAnimationManager_SetWait_Postfix(NpcAnimationManager __instance, bool isWait)
+        => EmitOwnerAnim(__instance, NpcAnimActionKind.Wait, isWait ? 1 : 0);
+
+    [HarmonyPatch(typeof(NpcAnimationManager), nameof(NpcAnimationManager.SetOverrideIdle))]
+    [HarmonyPostfix]
+    public static void NpcAnimationManager_SetOverrideIdle_Postfix(NpcAnimationManager __instance, bool isWait)
+        => EmitOwnerAnim(__instance, NpcAnimActionKind.OverrideIdle, isWait ? 1 : 0);
+
+    [HarmonyPatch(typeof(NpcAnimationManager), nameof(NpcAnimationManager.SetIsWorry))]
+    [HarmonyPostfix]
+    public static void NpcAnimationManager_SetIsWorry_Postfix(NpcAnimationManager __instance, bool isWorry)
+        => EmitOwnerAnim(__instance, NpcAnimActionKind.IsWorry, isWorry ? 1 : 0);
+
+    [HarmonyPatch(typeof(NpcAnimationManager), nameof(NpcAnimationManager.SetNpcTalk))]
+    [HarmonyPostfix]
+    public static void NpcAnimationManager_SetNpcTalk_Postfix(NpcAnimationManager __instance, int id)
+        => EmitOwnerAnim(__instance, NpcAnimActionKind.NpcTalk, id);
+
+    [HarmonyPatch(typeof(NpcAnimationManager), nameof(NpcAnimationManager.SetFoundStranger))]
+    [HarmonyPostfix]
+    public static void NpcAnimationManager_SetFoundStranger_Postfix(NpcAnimationManager __instance, bool isFound)
+        => EmitOwnerAnim(__instance, NpcAnimActionKind.FoundStranger, isFound ? 1 : 0);
+
+    [HarmonyPatch(typeof(NpcAnimationManager), nameof(NpcAnimationManager.SetSitSleep))]
+    [HarmonyPostfix]
+    public static void NpcAnimationManager_SetSitSleep_Postfix(NpcAnimationManager __instance)
+        => EmitOwnerAnim(__instance, NpcAnimActionKind.SitSleep);
+
+    [HarmonyPatch(typeof(NpcAnimationManager), nameof(NpcAnimationManager.SetSleepAwake))]
+    [HarmonyPostfix]
+    public static void NpcAnimationManager_SetSleepAwake_Postfix(NpcAnimationManager __instance, bool isAwake)
+        => EmitOwnerAnim(__instance, NpcAnimActionKind.SleepAwake, isAwake ? 1 : 0);
+
+    [HarmonyPatch(typeof(NpcAnimationManager), nameof(NpcAnimationManager.SetSitBook))]
+    [HarmonyPostfix]
+    public static void NpcAnimationManager_SetSitBook_Postfix(NpcAnimationManager __instance)
+        => EmitOwnerAnim(__instance, NpcAnimActionKind.SitBook);
+
+    [HarmonyPatch(typeof(NpcAnimationManager), nameof(NpcAnimationManager.SetSitSumaho))]
+    [HarmonyPostfix]
+    public static void NpcAnimationManager_SetSitSumaho_Postfix(NpcAnimationManager __instance)
+        => EmitOwnerAnim(__instance, NpcAnimActionKind.SitSumaho);
+
+    [HarmonyPatch(typeof(NpcAnimationManager), nameof(NpcAnimationManager.SetIsSit))]
+    [HarmonyPostfix]
+    public static void NpcAnimationManager_SetIsSit_Postfix(NpcAnimationManager __instance, bool isSIt)
+        => EmitOwnerAnim(__instance, NpcAnimActionKind.IsSit, isSIt ? 1 : 0);
+
+    [HarmonyPatch(typeof(NpcAnimationManager), nameof(NpcAnimationManager.SetConbiniCrouch))]
+    [HarmonyPostfix]
+    public static void NpcAnimationManager_SetConbiniCrouch_Postfix(NpcAnimationManager __instance)
+        => EmitOwnerAnim(__instance, NpcAnimActionKind.ConbiniCrouch);
+
+    [HarmonyPatch(typeof(NpcAnimationManager), nameof(NpcAnimationManager.SetConbiniStand))]
+    [HarmonyPostfix]
+    public static void NpcAnimationManager_SetConbiniStand_Postfix(NpcAnimationManager __instance)
+        => EmitOwnerAnim(__instance, NpcAnimActionKind.ConbiniStand);
+
+    [HarmonyPatch(typeof(NpcAnimationManager), nameof(NpcAnimationManager.SetConbiniShinadashi))]
+    [HarmonyPostfix]
+    public static void NpcAnimationManager_SetConbiniShinadashi_Postfix(NpcAnimationManager __instance)
+        => EmitOwnerAnim(__instance, NpcAnimActionKind.ConbiniShinadashi);
+
+    [HarmonyPatch(typeof(NpcAnimationManager), nameof(NpcAnimationManager.SetConbiniRegiScan))]
+    [HarmonyPostfix]
+    public static void NpcAnimationManager_SetConbiniRegiScan_Postfix(NpcAnimationManager __instance, bool isScan)
+        => EmitOwnerAnim(__instance, NpcAnimActionKind.ConbiniRegiScan, isScan ? 1 : 0);
+
+    [HarmonyPatch(typeof(NpcAnimationManager), nameof(NpcAnimationManager.SetOpenToiletDoorFromOutside))]
+    [HarmonyPostfix]
+    public static void NpcAnimationManager_SetOpenToiletDoorFromOutside_Postfix(NpcAnimationManager __instance)
+        => EmitOwnerAnim(__instance, NpcAnimActionKind.OpenToiletDoorOutside);
+
+    [HarmonyPatch(typeof(NpcAnimationManager), nameof(NpcAnimationManager.SetOpenToiletDoorFromInside))]
+    [HarmonyPostfix]
+    public static void NpcAnimationManager_SetOpenToiletDoorFromInside_Postfix(NpcAnimationManager __instance)
+        => EmitOwnerAnim(__instance, NpcAnimActionKind.OpenToiletDoorInside);
+
+    [HarmonyPatch(typeof(NpcAnimationManager), nameof(NpcAnimationManager.SetCloseToiletDoor))]
+    [HarmonyPostfix]
+    public static void NpcAnimationManager_SetCloseToiletDoor_Postfix(NpcAnimationManager __instance)
+        => EmitOwnerAnim(__instance, NpcAnimActionKind.CloseToiletDoor);
+
+    [HarmonyPatch(typeof(NpcAnimationManager), nameof(NpcAnimationManager.SetPinpon))]
+    [HarmonyPostfix]
+    public static void NpcAnimationManager_SetPinpon_Postfix(NpcAnimationManager __instance, bool isOpen, float animSpeed, bool isMirror)
+        => EmitOwnerAnim(__instance, NpcAnimActionKind.Pinpon, (isOpen ? 1 : 0) | (isMirror ? 2 : 0), animSpeed);
+
+    [HarmonyPatch(typeof(NpcAnimationManager), nameof(NpcAnimationManager.SetMotionSpeed))]
+    [HarmonyPostfix]
+    public static void NpcAnimationManager_SetMotionSpeed_Postfix(NpcAnimationManager __instance, float motionScale)
+        => EmitOwnerAnim(__instance, NpcAnimActionKind.MotionSpeed, 0, motionScale);
 
     [HarmonyPatch(typeof(LookAtController), nameof(LookAtController.EnableLookAt))]
     [HarmonyPrefix]

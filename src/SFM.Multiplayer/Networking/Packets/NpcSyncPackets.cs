@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.IO;
 using ExposureUnnoticed2.Master.Stage;
@@ -26,6 +27,63 @@ public enum NpcAnimEventKind : byte
     SumahoLight = 6,
     ChairSitDown = 7,
     ChairStandUp = 8,
+    AnimAction = 9,
+}
+
+public enum NpcAnimActionKind : byte
+{
+    None = 0,
+    BuyMachine = 1,
+    UsePost = 2,
+    UseWasher = 3,
+    HandOver = 4,
+    StandSmartphone = 5,
+    ConbiniTakeGoods = 6,
+    ConbiniCrouch = 7,
+    ConbiniStand = 8,
+    ConbiniShinadashi = 9,
+    NoAction = 10,
+    ForceExitActionState = 11,
+    Wait = 12,
+    OverrideIdle = 13,
+    IsWorry = 14,
+    ConbiniRegiScan = 15,
+    MalePeeing = 16,
+    HandWash = 17,
+    NpcTalk = 18,
+    SitSleep = 19,
+    SleepAwake = 20,
+    SitBook = 21,
+    SitSumaho = 22,
+    IsSit = 23,
+    OpenToiletDoorOutside = 24,
+    OpenToiletDoorInside = 25,
+    CloseToiletDoor = 26,
+    Pinpon = 27,
+    MotionSpeed = 28,
+    SmartphoneProp = 29,
+    FoundStranger = 30,
+}
+
+[Flags]
+public enum NpcAnimBoolFlags : uint
+{
+    None = 0,
+    Wait = 1u << 0,
+    OverrideIdle = 1u << 1,
+    IsWorry = 1u << 2,
+    RegiScan = 1u << 3,
+    IsSumahoWalk = 1u << 4,
+    IsSit = 1u << 5,
+    IsAwake = 1u << 6,
+    MalePeeing = 1u << 7,
+    HandWash = 1u << 8,
+    IsFoundStranger = 1u << 9,
+    SmartphoneActive = 1u << 10,
+    SmartphoneLightActive = 1u << 11,
+    BookActive = 1u << 12,
+    ConbiniScannerActive = 1u << 13,
+    ExitActionState = 1u << 14,
 }
 
 public struct NpcSpawnData
@@ -52,6 +110,10 @@ public struct NpcSpawnData
     public bool IsSit;
     public byte ChairActionType;
     public Vector3 AvatarLocalPosition;
+    public uint AnimBoolFlags;
+    public int ActionStateHash;
+    public float ActionNormalizedTime;
+    public float MotionSpeed;
 
     public void Write(BinaryWriter writer)
     {
@@ -77,6 +139,10 @@ public struct NpcSpawnData
         writer.Write(IsSit);
         writer.Write(ChairActionType);
         writer.WriteVector3(AvatarLocalPosition);
+        writer.Write(AnimBoolFlags);
+        writer.Write(ActionStateHash);
+        writer.Write(ActionNormalizedTime);
+        writer.Write(MotionSpeed);
     }
 
     public static NpcSpawnData Read(BinaryReader reader)
@@ -105,6 +171,10 @@ public struct NpcSpawnData
             IsSit = reader.ReadBoolean(),
             ChairActionType = reader.ReadByte(),
             AvatarLocalPosition = reader.ReadVector3(),
+            AnimBoolFlags = reader.ReadUInt32(),
+            ActionStateHash = reader.ReadInt32(),
+            ActionNormalizedTime = reader.ReadSingle(),
+            MotionSpeed = reader.ReadSingle(),
         };
     }
 }
@@ -120,6 +190,9 @@ public struct NpcMotionEntry
     public bool IsWalking;
     public bool IsTurnAround;
     public bool IsStop;
+    public uint AnimBoolFlags;
+    public int ActionStateHash;
+    public float ActionNormalizedTime;
 
     public void Write(BinaryWriter writer)
     {
@@ -132,6 +205,9 @@ public struct NpcMotionEntry
         writer.Write(IsWalking);
         writer.Write(IsTurnAround);
         writer.Write(IsStop);
+        writer.Write(AnimBoolFlags);
+        writer.Write(ActionStateHash);
+        writer.Write(ActionNormalizedTime);
     }
 
     public static NpcMotionEntry Read(BinaryReader reader)
@@ -147,6 +223,9 @@ public struct NpcMotionEntry
             IsWalking = reader.ReadBoolean(),
             IsTurnAround = reader.ReadBoolean(),
             IsStop = reader.ReadBoolean(),
+            AnimBoolFlags = reader.ReadUInt32(),
+            ActionStateHash = reader.ReadInt32(),
+            ActionNormalizedTime = reader.ReadSingle(),
         };
     }
 }
