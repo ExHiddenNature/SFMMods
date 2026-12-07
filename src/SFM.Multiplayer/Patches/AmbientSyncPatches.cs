@@ -1,4 +1,5 @@
 using System;
+using ExposureUnnoticed2.Object3D.Environment.ChangingRoom;
 using ExposureUnnoticed2.Object3D.NPC.Script;
 using ExposureUnnoticed2.Object3D.NPC.Script.State.Toilet;
 using ExposureUnnoticed2.Object3D.NpcCar;
@@ -7,6 +8,7 @@ using ExposureUnnoticed2.Object3D.ScenePlops.AutoDoor;
 using ExposureUnnoticed2.Object3D.ScenePlops.CommonDoor;
 using ExposureUnnoticed2.Object3D.ScenePlops.Conbini;
 using ExposureUnnoticed2.Object3D.ScenePlops.Elevator;
+using ExposureUnnoticed2.Object3D.ScenePlops.FashionShop;
 using ExposureUnnoticed2.Object3D.ScenePlops.PinponDoor;
 using ExposureUnnoticed2.Object3D.ScenePlops.TalkPoint;
 using ExposureUnnoticed2.Object3D.ScenePlops.Toilet;
@@ -825,5 +827,82 @@ public static class AmbientSyncPatches
         bool isNowInSet = __instance.inAreaObjectSet != null && __instance.inAreaObjectSet.Contains(localPlayerGo);
         if (__state && !isNowInSet)
             AmbientSyncManager.BroadcastAutoDoorPresence(__instance, entered: false);
+    }
+
+    [HarmonyPatch(typeof(ChangingRoomCurtainController), nameof(ChangingRoomCurtainController._Awake_b__17_0))]
+    [HarmonyPrefix]
+    public static void ChangingRoomCurtainController_Interact_Prefix(ChangingRoomCurtainController __instance, out bool __state)
+    {
+        __state = __instance != null && __instance.IsOpen;
+    }
+
+    [HarmonyPatch(typeof(ChangingRoomCurtainController), nameof(ChangingRoomCurtainController._Awake_b__17_0))]
+    [HarmonyPostfix]
+    public static void ChangingRoomCurtainController_Interact_Postfix(ChangingRoomCurtainController __instance, bool __state)
+    {
+        if (__instance == null || AmbientSyncManager.IsApplyingFacilitySync)
+            return;
+
+        if (__instance.IsOpen != __state)
+            AmbientSyncManager.BroadcastChangingRoomCurtainState(__instance, __instance.IsOpen, isPlaySound: true);
+    }
+
+    [HarmonyPatch(typeof(ChangingRoomCurtainController), nameof(ChangingRoomCurtainController.SetOpen))]
+    [HarmonyPrefix]
+    public static void ChangingRoomCurtainController_SetOpen_Prefix(ChangingRoomCurtainController __instance, out bool __state)
+    {
+        __state = __instance != null && __instance.IsOpen;
+    }
+
+    [HarmonyPatch(typeof(ChangingRoomCurtainController), nameof(ChangingRoomCurtainController.SetOpen))]
+    [HarmonyPostfix]
+    public static void ChangingRoomCurtainController_SetOpen_Postfix(ChangingRoomCurtainController __instance, bool isPlaySound, bool __state)
+    {
+        if (__instance == null || AmbientSyncManager.IsApplyingFacilitySync)
+            return;
+
+        if (__instance.IsOpen != __state)
+            AmbientSyncManager.BroadcastChangingRoomCurtainState(__instance, __instance.IsOpen, isPlaySound);
+    }
+
+    [HarmonyPatch(typeof(ChangingRoomManager), nameof(ChangingRoomManager.Reset))]
+    [HarmonyPrefix]
+    public static void ChangingRoomManager_Reset_Prefix(ChangingRoomManager __instance, out bool[]? __state)
+    {
+        var curtains = __instance?.changingRoomCurtainController;
+        if (curtains == null)
+        {
+            __state = null;
+            return;
+        }
+
+        __state = new bool[curtains.Length];
+        for (int i = 0; i < curtains.Length; i++)
+        {
+            var c = curtains[i];
+            __state[i] = c != null && c.IsOpen;
+        }
+    }
+
+    [HarmonyPatch(typeof(ChangingRoomManager), nameof(ChangingRoomManager.Reset))]
+    [HarmonyPostfix]
+    public static void ChangingRoomManager_Reset_Postfix(ChangingRoomManager __instance, bool[]? __state)
+    {
+        if (__instance == null || __state == null || AmbientSyncManager.IsApplyingFacilitySync)
+            return;
+        if (StageOwnershipManager.ShouldSuppressLocalSimulation)
+            return;
+
+        var curtains = __instance.changingRoomCurtainController;
+        if (curtains == null)
+            return;
+
+        int count = Math.Min(curtains.Length, __state.Length);
+        for (int i = 0; i < count; i++)
+        {
+            var c = curtains[i];
+            if (c != null && c.IsOpen != __state[i])
+                AmbientSyncManager.BroadcastChangingRoomCurtainState(c, c.IsOpen, isPlaySound: false);
+        }
     }
 }

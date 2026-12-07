@@ -26,6 +26,7 @@ public enum FacilityKind : byte
     Conbini = 4,
     Elevator = 5,
     AutoDoor = 6,
+    ChangingRoomCurtain = 7,
 }
 
 public struct AmbientCarData

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
+using ExposureUnnoticed2.Object3D.Environment.ChangingRoom;
 using ExposureUnnoticed2.Object3D.ScenePlops.AutoDoor;
 using ExposureUnnoticed2.Object3D.ScenePlops.ChairSitController;
 using ExposureUnnoticed2.Object3D.ScenePlops.CommonDoor;
@@ -127,6 +128,7 @@ public static class StagePlopRegistry
     private static readonly PlopMap<ElevatorController> _elevators = new();
     private static readonly PlopMap<ChairSitController> _chairs = new();
     private static readonly PlopMap<TalkPoint> _talkPoints = new();
+    private static readonly PlopMap<ChangingRoomCurtainController> _changingRoomCurtains = new();
 
     private static bool _isBuilt;
 
@@ -139,6 +141,7 @@ public static class StagePlopRegistry
     public static IReadOnlyList<ElevatorController> Elevators => EnsureBuilt(_elevators);
     public static IReadOnlyList<ChairSitController> Chairs => EnsureBuilt(_chairs);
     public static IReadOnlyList<TalkPoint> TalkPoints => EnsureBuilt(_talkPoints);
+    public static IReadOnlyList<ChangingRoomCurtainController> ChangingRoomCurtains => EnsureBuilt(_changingRoomCurtains);
 
     public static void RebuildForCurrentStage()
     {
@@ -154,6 +157,7 @@ public static class StagePlopRegistry
         _elevators.Rebuild(root);
         _chairs.Rebuild(root);
         _talkPoints.Rebuild(root);
+        _changingRoomCurtains.Rebuild(root);
         _isBuilt = true;
     }
 
@@ -168,6 +172,7 @@ public static class StagePlopRegistry
         _elevators.Clear();
         _chairs.Clear();
         _talkPoints.Clear();
+        _changingRoomCurtains.Clear();
         _isBuilt = false;
     }
 
@@ -180,6 +185,7 @@ public static class StagePlopRegistry
     public static int GetIndex(ElevatorController? c) { EnsureBuilt(); return _elevators.GetIndex(c); }
     public static int GetIndex(ChairSitController? c) { EnsureBuilt(); return _chairs.GetIndex(c); }
     public static int GetIndex(TalkPoint? c) { EnsureBuilt(); return _talkPoints.GetIndex(c); }
+    public static int GetIndex(ChangingRoomCurtainController? c) { EnsureBuilt(); return _changingRoomCurtains.GetIndex(c); }
 
     public static CommonDoorController? GetCommonDoor(int idx) { EnsureBuilt(); return _commonDoors.GetByIndex(idx); }
     public static PinponDoorController? GetPinponDoor(int idx) { EnsureBuilt(); return _pinponDoors.GetByIndex(idx); }
@@ -190,6 +196,7 @@ public static class StagePlopRegistry
     public static ElevatorController? GetElevator(int idx) { EnsureBuilt(); return _elevators.GetByIndex(idx); }
     public static ChairSitController? GetChair(int idx) { EnsureBuilt(); return _chairs.GetByIndex(idx); }
     public static TalkPoint? GetTalkPoint(int idx) { EnsureBuilt(); return _talkPoints.GetByIndex(idx); }
+    public static ChangingRoomCurtainController? GetChangingRoomCurtain(int idx) { EnsureBuilt(); return _changingRoomCurtains.GetByIndex(idx); }
 
     private static void EnsureBuilt()
     {

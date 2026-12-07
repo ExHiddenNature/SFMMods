@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using ExposureUnnoticed2.Master.Stage;
+using ExposureUnnoticed2.Object3D.Environment.ChangingRoom;
 using ExposureUnnoticed2.Object3D.NPC.Script;
 using ExposureUnnoticed2.Object3D.NpcCar;
 using ExposureUnnoticed2.Object3D.Player.Scripts;
@@ -57,6 +58,8 @@ public static class AmbientSyncManager
 
     private const byte AutoDoorActionExit = 0;
     private const byte AutoDoorActionEnter = 1;
+
+    private const byte CurtainActionSetOpen = 0;
 
     private sealed class TrackedElevatorSyncState
     {
@@ -376,6 +379,25 @@ public static class AmbientSyncManager
             return;
 
         SendFacilityPacket(FacilityKind.AutoDoor, idx, entered ? AutoDoorActionEnter : AutoDoorActionExit, 0, 0f, entered);
+    }
+
+    public static void BroadcastChangingRoomCurtainState(ChangingRoomCurtainController curtain, bool isOpen, bool isPlaySound)
+    {
+        if (!ShouldBroadcastFacility())
+            return;
+
+        int idx = StagePlopRegistry.GetIndex(curtain);
+        if (idx < 0)
+            return;
+
+        SendFacilityPacket(
+            FacilityKind.ChangingRoomCurtain,
+            idx,
+            CurtainActionSetOpen,
+            0,
+            0f,
+            isOpen,
+            boolArg2: isPlaySound);
     }
 
     public static void BroadcastPinponDoorState(PinponDoorController door, PinponDoorController.State state)
@@ -924,6 +946,19 @@ public static class AmbientSyncManager
             });
         }
 
+        var curtains = StagePlopRegistry.ChangingRoomCurtains;
+        for (int i = 0; i < curtains.Count; i++)
+        {
+            var c = curtains[i];
+            if (c == null) continue;
+            snapshot.Facilities.Add(new FacilityStateData
+            {
+                Kind = FacilityKind.ChangingRoomCurtain,
+                PlopIndex = i,
+                BoolArg1 = c.IsOpen,
+            });
+        }
+
         var elevators = StagePlopRegistry.Elevators;
         for (int i = 0; i < elevators.Count; i++)
         {
@@ -1020,6 +1055,12 @@ public static class AmbientSyncManager
                     var autoDoor = StagePlopRegistry.GetAutoDoor(f.PlopIndex);
                     if (autoDoor != null)
                         ApplyAutoDoorSnapshot(f.PlopIndex, autoDoor, f);
+                }
+                else if (f.Kind == FacilityKind.ChangingRoomCurtain)
+                {
+                    var curtain = StagePlopRegistry.GetChangingRoomCurtain(f.PlopIndex);
+                    if (curtain != null)
+                        ApplyChangingRoomCurtainState(curtain, f.BoolArg1, isPlaySound: false, snapBlend: true);
                 }
             }
 
@@ -1247,11 +1288,40 @@ public static class AmbientSyncManager
                     ApplyRemoteAutoDoorPresence(packet.PlopIndex, autoDoor, actorPeerId, packet.Action == AutoDoorActionEnter);
                     break;
                 }
+
+                case FacilityKind.ChangingRoomCurtain:
+                {
+                    var curtain = StagePlopRegistry.GetChangingRoomCurtain(packet.PlopIndex);
+                    if (curtain == null) return;
+                    if (packet.Action == CurtainActionSetOpen)
+                        ApplyChangingRoomCurtainState(curtain, packet.BoolArg, isPlaySound: packet.BoolArg2, snapBlend: false);
+                    break;
+                }
             }
         }
         finally
         {
             IsApplyingFacilitySync = false;
+        }
+    }
+
+    private static void ApplyChangingRoomCurtainState(
+        ChangingRoomCurtainController curtain,
+        bool isOpen,
+        bool isPlaySound,
+        bool snapBlend)
+    {
+        curtain.SetOpen(isOpen, isPlaySound);
+
+        if (snapBlend)
+        {
+            float target = isOpen ? 0f : 100f;
+            if (curtain.closeBlend != null)
+            {
+                curtain.closeBlend.Current = target;
+                curtain.closeBlend.Target = target;
+            }
+            curtain.mesh?.SetBlendShapeWeight(0, target);
         }
     }
 
