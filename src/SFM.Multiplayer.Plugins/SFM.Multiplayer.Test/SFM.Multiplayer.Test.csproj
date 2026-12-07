@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+	<PropertyGroup>
+		<Product>SFM Multiplayer Test Plugin</Product>
+		<Version>1.0.0</Version>
+		<Description>Minimal example/test plugin demonstrating SFM.Multiplayer.Api plugin channels and player state.</Description>
+		<DisableTransitiveProjectReferences>true</DisableTransitiveProjectReferences>
+		<NoWarn>$(NoWarn);ULib004</NoWarn>
+	</PropertyGroup>
+
+	<ItemGroup>
+		<ProjectReference Include="..\..\SFM.Multiplayer\SFM.Multiplayer.csproj">
+			<Private>false</Private>
+			<ReferenceOutputAssembly>true</ReferenceOutputAssembly>
+			<ExcludeAssets>analyzers</ExcludeAssets>
+		</ProjectReference>
+	</ItemGroup>
+</Project>

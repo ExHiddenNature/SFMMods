@@ -38,6 +38,8 @@ public static class StageOwnershipManager
 
     // Local peer state + cached ownership announcements (handles packet arrival slightly before scene ready).
     private static readonly Dictionary<StageType, OwnershipRecord> _knownStageOwnership = new();
+    // Global ownership state across all stages (synced by Host to all peers for Modding API).
+    private static readonly Dictionary<StageType, OwnershipRecord> _globalStageOwners = new();
 
     public static StageType CurrentStage { get; private set; } = StageType.None;
     public static ulong CurrentOwnerPeerId { get; private set; }
@@ -68,6 +70,7 @@ public static class StageOwnershipManager
     public static bool ShouldSuppressLocalSimulation => NetworkManager.IsConnected && !IsLocalStageOwner;
 
     public static event Action<StageType, ulong, uint, bool>? OwnershipChanged;
+    public static event Action<StageType, ulong, uint>? GlobalOwnershipChanged;
     public static event Action<StageType, uint, ulong>? SnapshotRequestedForPeer;
     public static event Action<StageType>? LocalStageCleared;
     public static event Action<bool>? WorldTimeChanged;
@@ -85,6 +88,7 @@ public static class StageOwnershipManager
         _stageOwners.Clear();
         _stageEpochs.Clear();
         _knownStageOwnership.Clear();
+        _globalStageOwners.Clear();
         CurrentStage = StageType.None;
         CurrentOwnerPeerId = 0;
         CurrentEpoch = 0;
@@ -101,6 +105,38 @@ public static class StageOwnershipManager
             return;
 
         HostOnPeerStageChanged(peerId, StageType.None, stage);
+    }
+
+    public static void HostSendAllStageOwners(ulong targetPeerId, StageType excludeStage = StageType.None)
+    {
+        if (!NetworkManager.IsHost || targetPeerId == 0 || targetPeerId == NetworkManager.LocalPeerId)
+            return;
+
+        foreach (var kv in _stageOwners)
+        {
+            if (kv.Key == StageType.None || kv.Key == excludeStage || kv.Value == 0)
+                continue;
+
+            uint epoch = GetEpoch(kv.Key);
+            new PacketStageOwnershipSync
+            {
+                Stage = kv.Key,
+                OwnerPeerId = kv.Value,
+                Epoch = epoch,
+                SyncTargetPeerId = 0,
+            }.Send(targetPeerId);
+        }
+    }
+
+    public static ulong GetStageOwnerPeerId(StageType stage)
+    {
+        if (stage == StageType.None || !NetworkManager.IsConnected)
+            return 0;
+
+        if (NetworkManager.IsHost)
+            return _stageOwners.TryGetValue(stage, out var owner) ? owner : 0;
+
+        return _globalStageOwners.TryGetValue(stage, out var record) ? record.OwnerPeerId : 0;
     }
 
     public static void HostOnPeerLeft(ulong peerId, StageType lastKnownStage)
@@ -333,6 +369,14 @@ public static class StageOwnershipManager
     [PacketListener(PacketTarget.Client, PacketFlags.None)]
     private static void HandlePacketStageOwnershipSync(ulong senderPeerId, PacketStageOwnershipSync packet)
     {
+        if (_globalStageOwners.TryGetValue(packet.Stage, out var existingGlobal) && packet.Epoch < existingGlobal.Epoch)
+            return;
+
+        bool globalChanged = !_globalStageOwners.TryGetValue(packet.Stage, out existingGlobal)
+            || existingGlobal.OwnerPeerId != packet.OwnerPeerId
+            || existingGlobal.Epoch != packet.Epoch;
+
+        _globalStageOwners[packet.Stage] = new OwnershipRecord(packet.OwnerPeerId, packet.Epoch);
         _knownStageOwnership[packet.Stage] = new OwnershipRecord(packet.OwnerPeerId, packet.Epoch);
 
         if (packet.Stage == CurrentStage || CurrentStage == StageType.None && NetworkManager.LocalStage == packet.Stage)
@@ -342,6 +386,9 @@ public static class StageOwnershipManager
 
             ApplyResolvedOwnership(packet.Stage, packet.OwnerPeerId, packet.Epoch);
         }
+
+        if (globalChanged)
+            GlobalOwnershipChanged?.Invoke(packet.Stage, packet.OwnerPeerId, packet.Epoch);
 
         if (packet.SyncTargetPeerId != 0
             && packet.SyncTargetPeerId != NetworkManager.LocalPeerId
@@ -388,9 +435,7 @@ public static class StageOwnershipManager
             uint epoch = IncrementEpoch(stage);
             _stageMembers.Remove(stage);
             Plugin.Log.LogInfo($"[StageOwnership] Stage {stage} is now empty (epoch {epoch})");
-            _knownStageOwnership[stage] = new OwnershipRecord(0, epoch);
-            if (CurrentStage == stage)
-                ApplyResolvedOwnership(stage, 0, epoch);
+            BroadcastOwnershipSync(stage, 0, epoch, syncTargetPeerId: 0);
         }
     }
 
@@ -405,6 +450,7 @@ public static class StageOwnershipManager
 
     private static void BroadcastOwnershipSync(StageType stage, ulong ownerPeerId, uint epoch, ulong syncTargetPeerId)
     {
+        _globalStageOwners[stage] = new OwnershipRecord(ownerPeerId, epoch);
         _knownStageOwnership[stage] = new OwnershipRecord(ownerPeerId, epoch);
 
         bool hostInStage = NetworkManager.LocalStage == stage || CurrentStage == stage;
@@ -424,11 +470,13 @@ public static class StageOwnershipManager
 
         foreach (var peer in NetworkManager.Peers.Values)
         {
-            if (peer.IsLocal || peer.CurrentStage != stage)
+            if (peer.IsLocal)
                 continue;
 
             SendOwnershipSync(peer.PeerId, stage, ownerPeerId, epoch, syncTargetPeerId);
         }
+
+        GlobalOwnershipChanged?.Invoke(stage, ownerPeerId, epoch);
     }
 
     private static void SendOwnershipSync(ulong targetPeerId, StageType stage, ulong ownerPeerId, uint epoch, ulong syncTargetPeerId)

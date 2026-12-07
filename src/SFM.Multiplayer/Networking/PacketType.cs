@@ -45,6 +45,9 @@ public enum PacketType : ushort
     FacilityInteract = 332,
     ElevatorState = 333,
     ElevatorMove = 334,
+
+    // 400 - 499 Modding API & Plugin Channels
+    PluginChannelMessage = 400,
 }
 
 public enum PacketChannel

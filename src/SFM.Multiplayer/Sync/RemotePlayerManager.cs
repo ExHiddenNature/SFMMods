@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using ExposureUnnoticed2.Master.Stage;
 using ExposureUnnoticed2.Object3D.Player.Scripts;
+using SFM.Multiplayer.Api.Internal;
 using SFM.Multiplayer.Networking;
 using SFM.Multiplayer.Networking.Serialization.Packets;
 
@@ -165,7 +166,10 @@ public static class RemotePlayerManager
         {
             var go = instance.GameObject;
             if (go != null)
+            {
+                MultiplayerApiImpl.Instance.NotifyRemoteAvatarDespawning(peerId, go);
                 UnityEngine.Object.Destroy(go);
+            }
 
             _instances.Remove(peerId);
             Plugin.Log.LogInfo($"[RemotePlayerManager] Removed remote player for peer {peerId}");
@@ -229,11 +233,14 @@ public static class RemotePlayerManager
 
     public static void ClearSceneInstances()
     {
-        foreach (var instance in _instances.Values)
+        foreach (var (peerId, instance) in _instances)
         {
             var go = instance.GameObject;
             if (go != null)
+            {
+                MultiplayerApiImpl.Instance.NotifyRemoteAvatarDespawning(peerId, go);
                 UnityEngine.Object.Destroy(go);
+            }
         }
         _instances.Clear();
         _spawnRetryAfter.Clear();
@@ -375,6 +382,8 @@ public static class RemotePlayerManager
             _instances[peer.PeerId] = instance;
             _spawnRetryAfter.Remove(peer.PeerId);
             Plugin.Log.LogInfo($"[RemotePlayerManager] Successfully spawned RemotePlayer_{peer.PeerId} for '{peer.PlayerName}'");
+            if (instance.GameObject != null)
+                MultiplayerApiImpl.Instance.NotifyRemoteAvatarSpawned(peer.PeerId, instance.GameObject);
             return true;
         }
         catch (Exception ex)

@@ -58,18 +58,21 @@ public abstract class BasePacket
         }
 
         var payload = SerializeToPayload(packetAttr.Type);
+        var channel = GetChannel(packetAttr.Channel);
 
         if (isStageRouted && NetworkManager.IsHost && routedTargetPeer == 0)
         {
-            NetworkManager.SendToStagePeers(routedStage, payload, packetAttr.Channel, excludePeerId: NetworkManager.LocalPeerId);
+            NetworkManager.SendToStagePeers(routedStage, payload, channel, excludePeerId: NetworkManager.LocalPeerId);
             return;
         }
 
         if (isStageRouted && NetworkManager.IsHost && routedTargetPeer == NetworkManager.LocalPeerId)
             return;
 
-        NetworkManager.Transport?.SendPacket(routedTargetPeer, payload, packetAttr.Channel);
+        NetworkManager.Transport?.SendPacket(routedTargetPeer, payload, channel);
     }
+
+    protected virtual PacketChannel GetChannel(PacketChannel defaultChannel) => defaultChannel;
 
     internal byte[] SerializeToPayload(PacketType packetType)
     {

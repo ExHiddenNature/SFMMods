@@ -511,6 +511,17 @@ public static class PlayerSyncManager
         if (!NetworkManager.TryApplyPeerStageTransition(packet.PeerId, packet.Stage, packet.StageSequence, "AnimSelfHeal"))
             return;
 
+        if (NetworkManager.Peers.TryGetValue(packet.PeerId, out var peer))
+        {
+            peer.HasAnimationState = true;
+            peer.LastPosition = packet.Position;
+            peer.LastRotationY = packet.RotationY;
+            peer.LastMoveSpeed = packet.MoveSpeed;
+            peer.LastIsCrouching = packet.IsCrouch;
+            peer.LastIsBareta = packet.IsBareta;
+            peer.LastIsEcstasy = packet.IsEcstasy;
+        }
+
         RemotePlayerManager.ApplyAnimation(packet.PeerId, packet);
         OnRemoteAnimationReceived?.Invoke(packet.PeerId, packet);
     }

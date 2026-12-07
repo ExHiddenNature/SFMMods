@@ -4,6 +4,7 @@ using ExposureUnnoticed2.ObjectUI.SystemMenu;
 using ExposureUnnoticed2.Scripts.Base;
 using ExposureUnnoticed2.Scripts.InGame;
 using ExposureUnnoticed2.Scripts.Sound;
+using SFM.Multiplayer.Api.Internal;
 using SFM.Multiplayer.Attributes;
 using SFM.Multiplayer.Core;
 using SFM.Multiplayer.Networking.Serialization;
@@ -34,6 +35,14 @@ public class NetworkPeer
 
     public PacketPlayerCustomization? LastCustomization { get; set; }
     public PacketPlayerEquipment? LastEquipment { get; set; }
+
+    public bool HasAnimationState { get; set; }
+    public Vector3 LastPosition { get; set; }
+    public float LastRotationY { get; set; }
+    public float LastMoveSpeed { get; set; }
+    public bool LastIsCrouching { get; set; }
+    public bool LastIsBareta { get; set; }
+    public bool LastIsEcstasy { get; set; }
 }
 
 public static class NetworkManager
@@ -52,8 +61,10 @@ public static class NetworkManager
     public static StageType LocalStage => InGameManager.Instance?.CurrentStageController?.StageType ?? StageType.None;
 
     private static bool _isDisconnecting;
+    private static bool _initialized;
     private static string _hostPassword = string.Empty;
     private static string _pendingPassword = string.Empty;
+    private static string _disconnectReason = "Disconnected";
     private static readonly HashSet<ulong> _allowedSteamPeers = new();
 
     public static event Action<string>? OnJoinRejected;
@@ -63,6 +74,13 @@ public static class NetworkManager
 
     public static void Initialize()
     {
+        if (_initialized)
+            return;
+        _initialized = true;
+
+        StageOwnershipManager.GlobalOwnershipChanged += (stage, ownerPeerId, _) =>
+            MultiplayerApiImpl.Instance.NotifyStageHostChanged(stage, ownerPeerId);
+
         var assembly = Assembly.GetExecutingAssembly();
 
         // Validate that all PacketAttributes are part of a BasePacket
@@ -230,6 +248,8 @@ public static class NetworkManager
             Stage = stage,
             StageSequence = LocalStageSequence,
         }.Send();
+
+        MultiplayerApiImpl.Instance.NotifyLocalStageChanged(oldStage, stage);
     }
 
     private static void SetupTransport(INetworkTransport transport)
@@ -260,6 +280,7 @@ public static class NetworkManager
 
             StageOwnershipManager.InitializeHost(LocalPeerId, LocalStage);
             Plugin.Log.LogInfo($"[NetworkManager] Started host. LocalPeerId: {LocalPeerId}, HostPeerId: {HostPeerId}");
+            MultiplayerApiImpl.Instance.NotifyConnected();
             return true;
         }
 
@@ -287,6 +308,10 @@ public static class NetworkManager
             return;
         _isDisconnecting = true;
 
+        bool wasConnected = IsHandshakeComplete || Transport != null;
+        string reason = _disconnectReason;
+        _disconnectReason = "Disconnected";
+
         try
         {
             if (Transport != null)
@@ -308,6 +333,9 @@ public static class NetworkManager
             PlayerSyncManager.ClearPendingCustomization();
             StageOwnershipManager.ClearAll();
             RemotePlayerManager.ClearAll();
+
+            if (wasConnected)
+                MultiplayerApiImpl.Instance.NotifyDisconnected(reason);
         }
         catch (Exception ex)
         {
@@ -359,6 +387,7 @@ public static class NetworkManager
             if (wasKnownPeer)
             {
                 StageOwnershipManager.HostOnPeerLeft(peerId, oldStage);
+                MultiplayerApiImpl.Instance.NotifyPeerLeft(peerId, reason);
                 new PacketPeerLeft
                 {
                     PeerId = peerId,
@@ -370,6 +399,7 @@ public static class NetworkManager
         {
             // Host disconnected or connection failed before handshake completed
             ShowErrorMessage($"Disconnected: {reason}");
+            _disconnectReason = reason;
             Disconnect();
         }
     }
@@ -622,6 +652,7 @@ public static class NetworkManager
         AmbientSyncManager.OnPeerLeftCurrentStage(peerId);
         NpcDetectionSyncManager.OnPeerLeftCurrentStage(peerId);
         StageOwnershipManager.HostOnPeerLeft(peerId, oldStage);
+        MultiplayerApiImpl.Instance.NotifyPeerLeft(peerId, "Banned by host");
 
         new PacketPeerLeft
         {
@@ -663,6 +694,7 @@ public static class NetworkManager
     {
         Plugin.Log.LogWarning($"[NetworkManager] Kicked by host: {packet.Reason}");
         ShowErrorMessage(packet.Reason);
+        _disconnectReason = packet.Reason;
         Disconnect();
     }
 
@@ -772,6 +804,9 @@ public static class NetworkManager
 
         // Assign stage ownership and trigger snapshot sync for joining peer's stage
         StageOwnershipManager.HostOnPeerJoined(assignedPeerId, newPeer.CurrentStage);
+        StageOwnershipManager.HostSendAllStageOwners(assignedPeerId, excludeStage: newPeer.CurrentStage);
+
+        MultiplayerApiImpl.Instance.NotifyPeerJoined(newPeer);
 
         // Phase 1 Synchronization:
         // 1. Send Host's current customization and equipment to joining peer
@@ -799,6 +834,7 @@ public static class NetworkManager
         {
             Plugin.Log.LogError($"[NetworkManager] Join rejected by host: {packet.RejectReason}");
             ShowErrorMessage(packet.RejectReason);
+            _disconnectReason = packet.RejectReason;
             Disconnect();
             return;
         }
@@ -850,6 +886,8 @@ public static class NetworkManager
         // Phase 1: Send client's local customization and equipment to Host
         PlayerSyncManager.SendLocalCustomization();
         PlayerSyncManager.SendLocalEquipment();
+
+        MultiplayerApiImpl.Instance.NotifyConnected();
     }
 
     [PacketListener(PacketTarget.Client, PacketFlags.None)]
@@ -875,6 +913,7 @@ public static class NetworkManager
         Plugin.Log.LogInfo($"[NetworkManager] Remote peer joined: {packet.PlayerName} (ID: {packet.PeerId})");
 
         RemotePlayerManager.OnPeerAdded(peer);
+        MultiplayerApiImpl.Instance.NotifyPeerJoined(peer);
     }
 
     [PacketListener(PacketTarget.Client, PacketFlags.None)]
@@ -887,6 +926,7 @@ public static class NetworkManager
             RemotePlayerManager.OnPeerRemoved(packet.PeerId);
             AmbientSyncManager.OnPeerLeftCurrentStage(packet.PeerId);
             NpcDetectionSyncManager.OnPeerLeftCurrentStage(packet.PeerId);
+            MultiplayerApiImpl.Instance.NotifyPeerLeft(packet.PeerId, packet.Reason);
         }
     }
 
@@ -930,7 +970,73 @@ public static class NetworkManager
             StageOwnershipManager.HostOnPeerStageChanged(peerId, oldStage, newStage);
         }
 
+        MultiplayerApiImpl.Instance.NotifyPeerStageChanged(peerId, oldStage, newStage);
+
         return true;
+    }
+
+    internal static void SendPluginChannelPacket(PacketPluginChannelMessage packet)
+    {
+        if (!IsHandshakeComplete || Transport == null)
+            return;
+
+        if (!IsHost)
+        {
+            packet.Send(0);
+            return;
+        }
+
+        byte[] payload = packet.SerializeToPayload(PacketType.PluginChannelMessage);
+        RelayPluginChannelPacket(LocalPeerId, packet, payload);
+    }
+
+    private static void RelayPluginChannelPacket(ulong senderPeerId, PacketPluginChannelMessage packet, byte[] payload)
+    {
+        switch (packet.Scope)
+        {
+            case PluginChannelRouteScope.All:
+                RelayPacketToOthers(senderPeerId, payload, packet.DeliveryChannel);
+                break;
+            case PluginChannelRouteScope.Stage:
+                SendToStagePeers(packet.Stage, payload, packet.DeliveryChannel, excludePeerId: senderPeerId);
+                break;
+            case PluginChannelRouteScope.Peer:
+                if (packet.TargetPeerId != 0
+                    && packet.TargetPeerId != LocalPeerId
+                    && packet.TargetPeerId != senderPeerId
+                    && Peers.ContainsKey(packet.TargetPeerId))
+                {
+                    Transport?.SendPacket(packet.TargetPeerId, payload, packet.DeliveryChannel);
+                }
+                break;
+        }
+    }
+
+    [PacketListener(PacketTarget.Both, PacketFlags.None)]
+    private static void HandlePacketPluginChannelMessage(ulong senderPeerId, PacketPluginChannelMessage packet)
+    {
+        if (IsHost)
+        {
+            if (packet.SenderPeerId != senderPeerId)
+                packet.SenderPeerId = senderPeerId;
+
+            byte[] relayPayload = packet.SerializeToPayload(PacketType.PluginChannelMessage);
+            RelayPluginChannelPacket(senderPeerId, packet, relayPayload);
+        }
+
+        if (packet.SenderPeerId == LocalPeerId)
+            return;
+
+        bool deliverLocally = packet.Scope switch
+        {
+            PluginChannelRouteScope.All => true,
+            PluginChannelRouteScope.Stage => packet.Stage != StageType.None && packet.Stage == LocalStage,
+            PluginChannelRouteScope.Peer => packet.TargetPeerId == LocalPeerId,
+            _ => false,
+        };
+
+        if (deliverLocally)
+            MultiplayerApiImpl.Instance.DispatchPluginMessage(packet);
     }
 
     [PacketListener(PacketTarget.Both, PacketFlags.IgnoreSelf)]
