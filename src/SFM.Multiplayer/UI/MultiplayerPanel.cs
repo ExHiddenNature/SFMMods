@@ -30,6 +30,7 @@ public class MultiplayerPanel : PanelBase
 
 	private TabType _currentTab = TabType.Connect;
 	private bool _savedCursorVisible;
+	private bool _isActiveInitialized;
 
 	private ButtonRef _connectTabBtn = null!;
 	private ButtonRef _bansTabBtn = null!;
@@ -47,7 +48,12 @@ public class MultiplayerPanel : PanelBase
 
 	public override void SetActive(bool active)
 	{
-		if (active && !Enabled)
+		bool wasEnabled = Enabled;
+		if (_isActiveInitialized && wasEnabled == active)
+			return;
+		_isActiveInitialized = true;
+
+		if (active && !wasEnabled)
 			_savedCursorVisible = CursorController.Instance != null ? CursorController.Instance.IsVisible : Cursor.visible;
 
 		if (!active && UniverseLib.Input.InputManager.Rebinding)

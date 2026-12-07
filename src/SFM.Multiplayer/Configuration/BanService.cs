@@ -108,6 +108,12 @@ public class BanService
 		return false;
 	}
 
+	public void Reload()
+	{
+		LoadBans();
+		OnBansChanged?.Invoke();
+	}
+
 	private void LoadBans()
 	{
 		_bannedPlayers.Clear();
