@@ -15,3 +15,9 @@ Originally developed by **SheableSoft**: [DLsite](https://www.dlsite.com/maniax/
 - [**WindowResize**](./src/SFM.WindowResize/): Lets you arbitrarily resize the game window when in windowed mode. Including launch options for customizing the size and position of the window at game launch.
 
 Please read the README of every mod you want to use. There may be important information in it.
+
+## Downloads
+
+The most recent development versions can be found on Github Actions: https://github.com/ExHiddenNature/SFMMods/actions (Click the newest run and scroll down)
+
+The most recent stable versions can be found on Github Releases: https://github.com/ExHiddenNature/SFMMods/releases
