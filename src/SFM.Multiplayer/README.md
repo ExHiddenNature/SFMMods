@@ -29,6 +29,7 @@ The default hotkey to open the UI is `F8`, this can be changed in the settings.
 1. Ensure Steam is running before launching the game
 2. Click the Steam tab and click host
 3. Click the invite button and search for your friends to invite
+4. The receiver must first open Secret Flasher Manaka and *then* accept the invite, else it won't work
 
 **Only clients that were explicitly invited are allowed to connect**
 
