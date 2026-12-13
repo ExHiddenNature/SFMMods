@@ -8,3 +8,20 @@ The default hotkey to open the UI is `F8`, this can be changed in the settings.
 
 > [!WARNING]
 > Compatibility for other mods is not guaranteed. When in doubt **remove every other mod**.
+
+> [!NOTE]
+> This mod will automatically set your running Steam client to be playing "Spacewar", a hidden free app every account has access to. It is inteded to showcase the features of Steam to game developers but it is also used a lot by people pirating games.
+>
+> This mod automatically sets a special key in the presence metadata for friends that identifies if "Spacewar" is currently being used within "Secret Flasher Manaker", this means your friends that know about this mod could identify you as using this mod.
+>
+> If you do not want either of those things listed above simply install "Spacewar" by entering `steam://install/480` in your browser URL bar and then right click it on Steam -> Manage -> Mark as private. Alternatively set your game details to private in your profile privacay settings or exit Steam before launching this mod.
+
+## Notes
+
+I will try to resolve these things in the future but no guarantee. The mod is currently functional and enjoyable.
+
+- Objects placed by others players are non-interactable
+- Futanari pill does not work
+- NPC doorbells get broken when someone gets caught
+- Particles are missing
+- I am working on a proper leashes mod (Similar to the sample in [API](./API.md)).
