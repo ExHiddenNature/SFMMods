@@ -7,6 +7,9 @@ A collection of mods for Secret Flasher Manaka ([DLsite](https://www.dlsite.com/
 
 Originally developed by **SheableSoft**: [DLsite](https://www.dlsite.com/maniax/circle/profile/=/maker_id/RG71896.html), [Ci-en](https://ci-en.dlsite.com/creator/16553), [Twitter](https://twitter.com/sheable_soft)
 
+> [!WARNING]
+> [The Steam version](https://store.steampowered.com/app/5553190/) is currently untested and unsupported.
+
 ## Mods
 
 - [**CustomMissionsManager**](./src/SFM.CustomMissionsManager/): Allows you to easily manage custom missions v1 and v2 with hot reloading and a GUI.
