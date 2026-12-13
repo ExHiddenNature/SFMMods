@@ -2,5 +2,7 @@
 	<Project Path="src/SFM.CustomMissionsFix/SFM.CustomMissionsFix.csproj" />
 	<Project Path="src/SFM.WindowResize/SFM.WindowResize.csproj" />
 	<Project Path="src/SFM.CustomMissionsManager/SFM.CustomMissionsManager.csproj" />
+	<Project Path="src/SFM.Multiplayer/SFM.Multiplayer.csproj" />
+	<Project Path="src/SFM.Multiplayer.Plugins/SFM.Multiplayer.Test/SFM.Multiplayer.Test.csproj" />
 	<Project Path="ThirdParty/UniverseLib/src/UniverseLib.csproj" />
 </Solution>

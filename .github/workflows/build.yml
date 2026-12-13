@@ -20,6 +20,8 @@ jobs:
             path: src/SFM.CustomMissionsFix/SFM.CustomMissionsFix.csproj
           - name: SFM.CustomMissionsManager
             path: src/SFM.CustomMissionsManager/SFM.CustomMissionsManager.csproj
+          - name: SFM.Multiplayer
+            path: src/SFM.Multiplayer/SFM.Multiplayer.csproj
           - name: SFM.WindowResize
             path: src/SFM.WindowResize/SFM.WindowResize.csproj
 

@@ -1,4 +1,6 @@
 <Project>
+	<Import Project="$(MSBuildThisFileDirectory)Directory.Build.props.user" Condition="Exists('$(MSBuildThisFileDirectory)Directory.Build.props.user')" />
+
 	<!--
 		This file isolates ThirdParty projects from inheriting the root Directory.Build.props
 		(preventing package version downgrade conflicts and root game folder validations),
@@ -13,8 +15,8 @@
 	</PropertyGroup>
 
 	<ItemGroup Condition="('$(Configuration)' == 'Debug' or '$(Configuration)' == 'Release' or '$(Configuration)' == '') and '$(MSBuildProjectName)' == 'UniverseLib'">
-		<PackageReference Include="Il2CppInterop.Common" Version="1.0.0" />
-		<PackageReference Include="Il2CppInterop.Runtime" Version="1.0.0" />
+		<PackageReference Include="Il2CppInterop.Common" Version="1.0.0" IncludeAssets="compile" PrivateAssets="all" />
+		<PackageReference Include="Il2CppInterop.Runtime" Version="1.0.0" IncludeAssets="compile" PrivateAssets="all" />
 
 		<Reference Include="Il2Cppmscorlib">
 			<HintPath>$(MSBuildThisFileDirectory)UniverseLib\lib\interop\Il2Cppmscorlib.dll</HintPath>
