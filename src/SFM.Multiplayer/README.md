@@ -14,7 +14,7 @@ The default hotkey to open the UI is `F8`, this can be changed in the settings.
 >
 > This mod automatically sets a special key in the presence metadata for friends that identifies if "Spacewar" is currently being used within "Secret Flasher Manaker", this means your friends that know about this mod could identify you as using this mod.
 >
-> If you do not want either of those things listed above simply install "Spacewar" by entering `steam://install/480` in your browser URL bar and then right click it on Steam -> Manage -> Mark as private. Alternatively set your game details to private in your profile privacay settings or exit Steam before launching this mod.
+> If you do not want either of those things listed above simply install "Spacewar" by entering `steam://install/480` in your browser URL bar and then right click it on Steam -> Manage -> Mark as private. Alternatively set your game details to private in your profile privacy settings or exit Steam before launching this mod.
 
 ## Usage
 
