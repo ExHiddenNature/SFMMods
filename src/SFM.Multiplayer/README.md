@@ -10,9 +10,9 @@ The default hotkey to open the UI is `F8`, this can be changed in the settings.
 > Compatibility for other mods is not guaranteed. When in doubt **remove every other mod**.
 
 > [!NOTE]
-> This mod will automatically set your running Steam client to be playing "Spacewar", a hidden free app every account has access to. It is inteded to showcase the features of Steam to game developers but it is also used a lot by people pirating games.
+> This mod will automatically set your running Steam client to be playing "Spacewar", a hidden free app every account has access to. It is intended to showcase the features of Steam to game developers but it is also used a lot by people pirating games.
 >
-> This mod automatically sets a special key in the presence metadata for friends that identifies if "Spacewar" is currently being used within "Secret Flasher Manaker", this means your friends that know about this mod could identify you as using this mod.
+> This mod automatically sets a special key in the presence metadata for friends that identifies if "Spacewar" is currently being used within "Secret Flasher Manaker", this key is non-descriptive ("sfm") but friends that know about this mod could identify you as using this mod.
 >
 > If you do not want either of those things listed above simply install "Spacewar" by entering `steam://install/480` in your browser URL bar and then right click it on Steam -> Manage -> Mark as private. Alternatively set your game details to private in your profile privacy settings or exit Steam before launching this mod.
 
