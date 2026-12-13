@@ -25,3 +25,5 @@ I will try to resolve these things in the future but no guarantee. The mod is cu
 - NPC doorbells get broken when someone gets caught
 - Particles are missing
 - I am working on a proper leashes mod (Similar to the sample in [API](./API.md)).
+
+Almost everything not mentioned above should be working fine, elevators, NPCs, toilet doors, washing machines, body, clothing, etc.
