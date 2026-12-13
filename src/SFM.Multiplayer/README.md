@@ -16,6 +16,22 @@ The default hotkey to open the UI is `F8`, this can be changed in the settings.
 >
 > If you do not want either of those things listed above simply install "Spacewar" by entering `steam://install/480` in your browser URL bar and then right click it on Steam -> Manage -> Mark as private. Alternatively set your game details to private in your profile privacay settings or exit Steam before launching this mod.
 
+## Usage
+
+### IP
+
+1. Ensure your router allows incoming traffic
+2. Simply click the IP tab and open the server (Optionally set a password)
+3. Clients should enter your IP:PORT and click connect (Optionally set the required password)
+
+### Steam
+
+1. Ensure Steam is running before launching the game
+2. Click the Steam tab and click host
+3. Click the invite button and search for your friends to invite
+
+**Only clients that were explicitly invited are allowed to connect**
+
 ## Notes
 
 I will try to resolve these things in the future but no guarantee. The mod is currently functional and enjoyable.
