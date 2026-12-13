@@ -360,7 +360,7 @@ public static class NetworkManager
         {
             new PacketClientJoinRequest
             {
-                Version = SemVerPacker.ToUInt32(MyPluginInfo.PLUGIN_VERSION),
+                Version = MyPluginInfo.PLUGIN_VERSION,
                 PlayerName = LocalPlayerName,
                 CurrentStage = LocalStage,
                 Password = Transport is LiteNetLibTransport ? _pendingPassword : string.Empty,
@@ -703,12 +703,10 @@ public static class NetworkManager
     {
         Plugin.Log.LogInfo($"[NetworkManager] Received join request from peer {senderPeerId} ('{packet.PlayerName}') for stage {packet.CurrentStage}");
 
-        uint localVersion = SemVerPacker.ToUInt32(MyPluginInfo.PLUGIN_VERSION);
-        if (packet.Version != localVersion)
+        if (packet.Version != MyPluginInfo.PLUGIN_VERSION)
         {
-            string clientVer = SemVerPacker.ToSemVer(packet.Version);
-            Plugin.Log.LogWarning($"[NetworkManager] Rejecting client {senderPeerId} due to version mismatch (Client: {clientVer}, Host: {MyPluginInfo.PLUGIN_VERSION})");
-            RejectJoinRequest(senderPeerId, $"Version mismatch: Client is {clientVer}, Host is {MyPluginInfo.PLUGIN_VERSION}", "Version mismatch");
+            Plugin.Log.LogWarning($"[NetworkManager] Rejecting client {senderPeerId} due to version mismatch (Client: {packet.Version}, Host: {MyPluginInfo.PLUGIN_VERSION})");
+            RejectJoinRequest(senderPeerId, $"Version mismatch: Client is {packet.Version}, Host is {MyPluginInfo.PLUGIN_VERSION}", "Version mismatch");
             return;
         }
 

@@ -1,7 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
 	<PropertyGroup>
 		<Product>SFM Custom Missions Fix</Product>
-		<Version>1.0.0</Version>
 		<Description>Fixes custom mission loading errors in SFM.</Description>
 	</PropertyGroup>
 

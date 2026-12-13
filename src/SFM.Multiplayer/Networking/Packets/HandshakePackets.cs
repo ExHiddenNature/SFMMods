@@ -8,7 +8,7 @@ namespace SFM.Multiplayer.Networking.Serialization.Packets;
 [Packet(PacketType.ClientJoinRequest, PacketChannel.Reliable, PacketTarget.Host)]
 public class PacketClientJoinRequest : BasePacket
 {
-    public uint Version;
+    public string Version = string.Empty;
     public string PlayerName = string.Empty;
     public StageType CurrentStage;
     public string Password = string.Empty;
@@ -25,7 +25,7 @@ public class PacketClientJoinRequest : BasePacket
     {
         return new PacketClientJoinRequest
         {
-            Version = reader.ReadUInt32(),
+            Version = reader.ReadString(),
             PlayerName = reader.ReadString(),
             CurrentStage = (StageType)reader.ReadByte(),
             Password = reader.ReadString(),

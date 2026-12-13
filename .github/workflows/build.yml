@@ -38,7 +38,16 @@ jobs:
           dotnet-version: 6.0.x
 
       - name: Build project (Release)
-        run: dotnet build ${{ matrix.project.path }} -c Release
+        shell: pwsh
+        run: |
+          if ("${{ github.ref_type }}" -eq "tag") {
+            $version = "${{ github.ref_name }}" -replace '^v', ''
+            Write-Host "Building release version $version"
+            dotnet build ${{ matrix.project.path }} -c Release -p:Version=$version
+          } else {
+            Write-Host "Building development version (default from Directory.Build.props)"
+            dotnet build ${{ matrix.project.path }} -c Release
+          }
 
       - name: Prepare build artifacts
         shell: pwsh
