@@ -1,17 +1,17 @@
 # Window Resize
 
-Lets you arbitrarily resize the game window when in windowed mode. Including launch options for customizing the size and position of the window at game launch.
+Lets you freely resize the game window in windowed mode, and adds launch options to set the window size and position at startup.
 
 ## Launch Options
 
-Useful if you have a script to launch multiple instances of the game at once or frequently switch setups.
+Useful if you launch multiple game instances via a script or frequently switch layouts.
 
-- `-x`: The x position of the window on the screen.
-- `-y`: The y position of the window on the screen.
-- `-w`: The width of the window.
-- `-h`: The height of the window.
+- `-x`: X position of the window on screen.
+- `-y`: Y position of the window on screen.
+- `-w`: Width of the window.
+- `-h`: Height of the window.
 - `-windowed`: Forces the game to launch in windowed mode.
 
-If you have a console window you can use `-cx`, `-cy`, `-cw`, and `-ch` to set the console window's position and size as well.
+If a console window is open, you can also use `-cx`, `-cy`, `-cw`, and `-ch` to set its position and size.
 
 Both `-arg value` and `-arg=value` formats are supported.
