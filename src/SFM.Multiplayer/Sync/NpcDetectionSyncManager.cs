@@ -342,6 +342,10 @@ public static class NpcDetectionSyncManager
         if (NetworkManager.IsHost)
             StageOwnershipManager.HostRelinquishStageOwnership(NetworkManager.LocalPeerId, stage);
 
+        PlacedObjectSyncManager.ReleaseActiveObjectLock();
+        PlacedObjectSyncManager.ReleaseActiveBenchLock();
+        BackpackManager.OnLocalPlayerCaught();
+
         new PacketNpcCaughtNotify
         {
             PeerId = NetworkManager.LocalPeerId,
@@ -498,8 +502,14 @@ public static class NpcDetectionSyncManager
     [PacketListener(PacketTarget.Both, PacketFlags.None)]
     private static void HandlePacketNpcCaughtNotify(ulong senderPeerId, PacketNpcCaughtNotify packet)
     {
-        if (!packet.IsCleared && NetworkManager.IsHost && packet.PeerId != 0)
-            StageOwnershipManager.HostRelinquishStageOwnership(packet.PeerId, packet.Stage);
+        if (!packet.IsCleared && packet.PeerId != 0)
+        {
+            if (NetworkManager.IsHost)
+                StageOwnershipManager.HostRelinquishStageOwnership(packet.PeerId, packet.Stage);
+
+            PlacedObjectSyncManager.ReleaseLocksHeldByPeer(packet.PeerId);
+            BackpackManager.HandleRemotePlayerCaught(packet.PeerId);
+        }
 
         if (packet.IsCleared && packet.PeerId != 0)
             OnPeerLeftCurrentStage(packet.PeerId);

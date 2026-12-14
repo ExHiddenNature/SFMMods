@@ -329,6 +329,7 @@ public static class NetworkManager
             _hostPassword = string.Empty;
             _pendingPassword = string.Empty;
             _allowedSteamPeers.Clear();
+            BackpackManager.OnLocalDisconnectedCleanup();
             Peers.Clear();
             PlayerSyncManager.ClearPendingCustomization();
             StageOwnershipManager.ClearAll();
@@ -376,8 +377,8 @@ public static class NetworkManager
         if (wasKnownPeer && peer != null)
         {
             oldStage = peer.CurrentStage;
-            Peers.Remove(peerId);
             RemotePlayerManager.OnPeerRemoved(peerId);
+            Peers.Remove(peerId);
             AmbientSyncManager.OnPeerLeftCurrentStage(peerId);
             NpcDetectionSyncManager.OnPeerLeftCurrentStage(peerId);
         }
@@ -647,8 +648,8 @@ public static class NetworkManager
         }.Send(peerId);
 
         StageType oldStage = peer.CurrentStage;
-        Peers.Remove(peerId);
         RemotePlayerManager.OnPeerRemoved(peerId);
+        Peers.Remove(peerId);
         AmbientSyncManager.OnPeerLeftCurrentStage(peerId);
         NpcDetectionSyncManager.OnPeerLeftCurrentStage(peerId);
         StageOwnershipManager.HostOnPeerLeft(peerId, oldStage);
@@ -811,8 +812,9 @@ public static class NetworkManager
         PlayerSyncManager.SendLocalCustomization(assignedPeerId);
         PlayerSyncManager.SendLocalEquipment(assignedPeerId);
 
-        // 2. Send joining peer's stage placed objects
+        // 2. Send joining peer's stage placed objects and borrowed item state
         PlacedObjectSyncManager.SendStageObjects(assignedPeerId, newPeer.CurrentStage);
+        BackpackManager.BroadcastBorrowedStateSync(assignedPeerId);
 
         // 3. Send cached customization and equipment of existing peers to joining peer
         foreach (var existingPeer in Peers.Values)
@@ -919,9 +921,9 @@ public static class NetworkManager
     {
         if (Peers.TryGetValue(packet.PeerId, out var peer))
         {
+            RemotePlayerManager.OnPeerRemoved(packet.PeerId);
             Peers.Remove(packet.PeerId);
             Plugin.Log.LogInfo($"[NetworkManager] Remote peer left: {peer.PlayerName} (ID: {packet.PeerId}). Reason: {packet.Reason}");
-            RemotePlayerManager.OnPeerRemoved(packet.PeerId);
             AmbientSyncManager.OnPeerLeftCurrentStage(packet.PeerId);
             NpcDetectionSyncManager.OnPeerLeftCurrentStage(packet.PeerId);
             MultiplayerApiImpl.Instance.NotifyPeerLeft(packet.PeerId, packet.Reason);

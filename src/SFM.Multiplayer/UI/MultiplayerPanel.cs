@@ -23,6 +23,7 @@ public class MultiplayerPanel : PanelBase
 	public enum TabType
 	{
 		Connect,
+		Backpack,
 		Bans,
 		Debug,
 		Settings
@@ -33,11 +34,13 @@ public class MultiplayerPanel : PanelBase
 	private bool _isActiveInitialized;
 
 	private ButtonRef _connectTabBtn = null!;
+	private ButtonRef _backpackTabBtn = null!;
 	private ButtonRef _bansTabBtn = null!;
 	private ButtonRef _debugTabBtn = null!;
 	private ButtonRef _settingsTabBtn = null!;
 
 	private ConnectTab _connectTab = null!;
+	private BackpackTab _backpackTab = null!;
 	private BansTab _bansTab = null!;
 	private DebugTab _debugTab = null!;
 	private SettingsTab _settingsTab = null!;
@@ -139,6 +142,10 @@ public class MultiplayerPanel : PanelBase
 		UIFactory.SetLayoutElement(_connectTabBtn.Component.gameObject, minHeight: 28, flexibleWidth: 1);
 		_connectTabBtn.OnClick += () => SwitchTab(TabType.Connect);
 
+		_backpackTabBtn = UIFactory.CreateButton(tabBar, "Tab_Backpack", "Backpack", UIHelpers.ButtonNormalColor);
+		UIFactory.SetLayoutElement(_backpackTabBtn.Component.gameObject, minHeight: 28, flexibleWidth: 1);
+		_backpackTabBtn.OnClick += () => SwitchTab(TabType.Backpack);
+
 		_bansTabBtn = UIFactory.CreateButton(tabBar, "Tab_Bans", "Bans", UIHelpers.ButtonNormalColor);
 		UIFactory.SetLayoutElement(_bansTabBtn.Component.gameObject, minHeight: 28, flexibleWidth: 1);
 		_bansTabBtn.OnClick += () => SwitchTab(TabType.Bans);
@@ -157,6 +164,7 @@ public class MultiplayerPanel : PanelBase
 		UIFactory.SetLayoutElement(tabContentContainer, flexibleWidth: 9999, flexibleHeight: 9999);
 
 		_connectTab = new ConnectTab(tabContentContainer);
+		_backpackTab = new BackpackTab(tabContentContainer);
 		_bansTab = new BansTab(tabContentContainer);
 		_debugTab = new DebugTab(tabContentContainer);
 		_settingsTab = new SettingsTab(tabContentContainer);
@@ -169,11 +177,13 @@ public class MultiplayerPanel : PanelBase
 		_currentTab = tab;
 
 		_connectTab.Root.SetActive(tab == TabType.Connect);
+		_backpackTab.Root.SetActive(tab == TabType.Backpack);
 		_bansTab.Root.SetActive(tab == TabType.Bans);
 		_debugTab.Root.SetActive(tab == TabType.Debug);
 		_settingsTab.Root.SetActive(tab == TabType.Settings);
 
 		UIHelpers.SetButtonState(_connectTabBtn, tab == TabType.Connect);
+		UIHelpers.SetButtonState(_backpackTabBtn, tab == TabType.Backpack);
 		UIHelpers.SetButtonState(_bansTabBtn, tab == TabType.Bans);
 		UIHelpers.SetButtonState(_debugTabBtn, tab == TabType.Debug);
 		UIHelpers.SetButtonState(_settingsTabBtn, tab == TabType.Settings);
@@ -185,6 +195,8 @@ public class MultiplayerPanel : PanelBase
 	{
 		if (_currentTab == TabType.Connect)
 			_connectTab?.Refresh();
+		else if (_currentTab == TabType.Backpack)
+			_backpackTab?.Refresh();
 		else if (_currentTab == TabType.Bans)
 			_bansTab?.Refresh();
 		else if (_currentTab == TabType.Debug)
@@ -195,6 +207,8 @@ public class MultiplayerPanel : PanelBase
 	{
 		if (_currentTab == TabType.Connect)
 			_connectTab?.Update();
+		else if (_currentTab == TabType.Backpack)
+			_backpackTab?.Update();
 		else if (_currentTab == TabType.Bans)
 			_bansTab?.Update();
 		else if (_currentTab == TabType.Debug)

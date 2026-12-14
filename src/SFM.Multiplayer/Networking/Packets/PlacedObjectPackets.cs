@@ -19,6 +19,7 @@ public struct PlacedObjectSnapshot
     public bool IsOnBench;
     public int BenchChairIndex;
     public ChairSitController.DildoState BenchDildoState;
+    public ulong UsedByPeerId;
 }
 
 [Packet(PacketType.PlacedObjectSpawn, PacketChannel.Reliable, PacketTarget.Both)]
@@ -35,6 +36,7 @@ public class PacketPlacedObjectSpawn : BasePacket, IPlayerPacket
     public bool IsOnBench;
     public int BenchChairIndex;
     public ChairSitController.DildoState BenchDildoState;
+    public ulong UsedByPeerId;
 
     public override void Serialize(BinaryWriter writer)
     {
@@ -47,6 +49,7 @@ public class PacketPlacedObjectSpawn : BasePacket, IPlayerPacket
         if (IsOnElevator)
             writer.Write(ElevatorOffsetY);
         PlacedObjectPacketHelpers.WriteBenchState(writer, IsOnBench, BenchChairIndex, BenchDildoState);
+        writer.Write(UsedByPeerId);
     }
 
     public static PacketPlacedObjectSpawn Deserialize(BinaryReader reader)
@@ -65,6 +68,7 @@ public class PacketPlacedObjectSpawn : BasePacket, IPlayerPacket
             packet.ElevatorOffsetY = reader.ReadSingle();
 
         PlacedObjectPacketHelpers.ReadBenchState(reader, out packet.IsOnBench, out packet.BenchChairIndex, out packet.BenchDildoState);
+        packet.UsedByPeerId = reader.ReadUInt64();
         return packet;
     }
 }
@@ -194,6 +198,7 @@ public class PacketPlacedObjectsSync : BasePacket
                 ActiveObjects[i].IsOnBench,
                 ActiveObjects[i].BenchChairIndex,
                 ActiveObjects[i].BenchDildoState);
+            writer.Write(ActiveObjects[i].UsedByPeerId);
         }
     }
 
@@ -224,6 +229,7 @@ public class PacketPlacedObjectsSync : BasePacket
                 out snap.IsOnBench,
                 out snap.BenchChairIndex,
                 out snap.BenchDildoState);
+            snap.UsedByPeerId = reader.ReadUInt64();
 
             packet.ActiveObjects.Add(snap);
         }

@@ -27,6 +27,12 @@ public enum PacketType : ushort
     PlacedObjectRemove = 201,
     PlacedObjectsSync = 202,
     PlacedObjectUpdate = 203,
+    PlacedObjectPickupClaim = 204,
+    PlacedObjectDropRemote = 205,
+    PlacedObjectUseLock = 206,
+    RemoteDeviceToggle = 207,
+    ItemsReturnedNotify = 208,
+    PeerBorrowedStateSync = 209,
 
     // 300 - 399 NPCs, Stage Ownership, Ambient & World Time
     StageOwnershipSync = 300,

@@ -2,14 +2,14 @@ using System;
 using ExposureUnnoticed2.Master.Action;
 using ExposureUnnoticed2.Object3D.ScenePlops.ChairSitController;
 using ExposureUnnoticed2.Scripts.InGame;
+using SFM.Multiplayer.Networking;
 using UnityEngine;
 
 namespace SFM.Multiplayer.Sync;
 
 /// <summary>
-/// Drives a remote player's placed dildo visual without binding to the local player's
-/// <c>PlayerController.Instance</c>, reproducing bench positioning, blend interpolation,
-/// owner-scaled sizing, and bone aiming toward the remote puppet.
+/// Drives a placed dildo's bench positioning, blend interpolation, user-scaled sizing,
+/// and bone aiming toward whichever peer currently occupies it (or idle owner metrics).
 /// </summary>
 public class RemotePlacedDildoController : MonoBehaviour
 {
@@ -31,8 +31,8 @@ public class RemotePlacedDildoController : MonoBehaviour
     private ChairSitController.DildoState _benchDildoState;
     private float _blend;
 
-    private float _ownerHeightScale = 1.0f;
-    private int _ownerCustomizeHeight = 120;
+    private float _userHeightScale = 1.0f;
+    private int _userCustomizeHeight = 120;
 
     public RemotePlacedDildoController(IntPtr ptr) : base(ptr) { }
 
@@ -60,7 +60,7 @@ public class RemotePlacedDildoController : MonoBehaviour
         _initLookAtRotation = initLookAtRotation;
         _initHeelScaleTargetScale = initHeelScaleTargetScale;
 
-        RefreshOwnerMetrics();
+        RefreshUserMetrics(out _);
         ApplyBenchState(isOnBench, benchChairIndex, benchDildoState, snapBlend: true);
     }
 
@@ -78,13 +78,21 @@ public class RemotePlacedDildoController : MonoBehaviour
         if (snapBlend)
             _blend = targetBlend;
 
-        if (_isOnBench)
+        if (_isOnBench && PlacedObjectSyncManager.GetActiveUser(_peerId, _itemType) != NetworkManager.LocalPeerId)
             UpdateBenchWorldTransform();
     }
 
     private void LateUpdate()
     {
-        var puppet = RefreshOwnerMetrics();
+        ulong activeUser = PlacedObjectSyncManager.GetActiveUser(_peerId, _itemType);
+        bool localUsing = activeUser == NetworkManager.LocalPeerId;
+        if (localUsing)
+        {
+            // Local DildoController.LateUpdate & ChairSitController drive transform, scale, and aiming
+            return;
+        }
+
+        var puppet = RefreshUserMetrics(out _);
 
         if (_isOnBench)
         {
@@ -92,22 +100,50 @@ public class RemotePlacedDildoController : MonoBehaviour
             if (Mathf.Abs(_blend - targetBlend) > 0.0001f)
                 _blend = Mathf.MoveTowards(_blend, targetBlend, Time.deltaTime / BlendDurationSeconds);
 
-            UpdateBenchWorldTransform();
+            var chair = StagePlopRegistry.GetChair(_benchChairIndex);
+            bool localSeatedHere = chair != null &&
+                ExposureUnnoticed2.Object3D.Player.Scripts.PlayerController.Instance?.Pca?.PlayerState?.LastChairSitController == chair;
+            if (!localSeatedHere)
+                UpdateBenchWorldTransform();
         }
 
-        UpdateScales(puppet);
-        UpdateAiming(puppet);
+        DriveScalesAndAiming(
+            transform,
+            puppet,
+            _isWall,
+            _isOnBench,
+            _benchDildoState,
+            _userHeightScale,
+            _userCustomizeHeight,
+            _directBone,
+            _meshParent,
+            _heelScaleTarget,
+            _initMeshY,
+            _initLookAtRotation,
+            _initHeelScaleTargetScale);
     }
 
-    private PuppetAvatarController? RefreshOwnerMetrics()
+    private PuppetAvatarController? RefreshUserMetrics(out ulong targetPeerId)
     {
-        if (!RemotePlayerManager.Instances.TryGetValue(_peerId, out var remote) || !remote.IsAlive)
-            return null;
+        ulong activeUser = PlacedObjectSyncManager.GetActiveUser(_peerId, _itemType);
+        targetPeerId = activeUser != 0 ? activeUser : _peerId;
 
-        var avatar = remote.Avatar;
-        _ownerHeightScale = avatar.HeightScale;
-        _ownerCustomizeHeight = avatar.CustomizeHeight;
-        return avatar;
+        if (targetPeerId != 0 && RemotePlayerManager.Instances.TryGetValue(targetPeerId, out var remote) && remote.IsAlive)
+        {
+            var avatar = remote.Avatar;
+            _userHeightScale = avatar.HeightScale;
+            _userCustomizeHeight = avatar.CustomizeHeight;
+            return avatar;
+        }
+
+        if (_peerId != 0 && RemotePlayerManager.Instances.TryGetValue(_peerId, out var owner) && owner.IsAlive)
+        {
+            var avatar = owner.Avatar;
+            _userHeightScale = avatar.HeightScale;
+            _userCustomizeHeight = avatar.CustomizeHeight;
+        }
+
+        return null;
     }
 
     private void UpdateBenchWorldTransform()
@@ -116,11 +152,9 @@ public class RemotePlacedDildoController : MonoBehaviour
         if (chair == null || chair.DildoParent == null)
             return;
 
-        // Compute the bench Z offset independently from ChairSitController.Update(),
-        // which overwrites chair.DildoParent.localPosition every frame using the local player's state.
-        float z1 = (_blend * -0.19f) * _ownerHeightScale;
+        float z1 = (_blend * -0.19f) * _userHeightScale;
         float z2 = (z1 - 1.26f) + chair.dildoParentZOffset;
-        float hDelta = _ownerHeightScale - 1.0f;
+        float hDelta = _userHeightScale - 1.0f;
         float hCoeff = hDelta < 0f ? -0.39f : -0.3f;
         float targetLocalZ = (hCoeff * hDelta) + z2;
 
@@ -136,54 +170,68 @@ public class RemotePlacedDildoController : MonoBehaviour
         PlacedObjectSyncManager.UpdateRemoteBenchTransform(_peerId, _itemType, worldPos, worldRot);
     }
 
-    private void UpdateScales(PuppetAvatarController? puppet)
+    internal static void DriveScalesAndAiming(
+        Transform dildoTransform,
+        PuppetAvatarController? puppet,
+        bool isWall,
+        bool isOnBench,
+        ChairSitController.DildoState benchDildoState,
+        float userHeightScale,
+        int userCustomizeHeight,
+        Transform? directBone,
+        Transform? meshParent,
+        Transform? heelScaleTarget,
+        float initMeshY,
+        Quaternion initLookAtRotation,
+        Vector3 initHeelScaleTargetScale)
     {
-        if (_meshParent != null)
+        if (meshParent != null)
         {
-            float baseScale = _isWall ? 0.76f : 1.63f;
-            float sitScale = _isOnBench ? 0.6f : 1.0f;
-            _meshParent.localScale = Vector3.one * (baseScale * _ownerHeightScale * sitScale);
+            float baseScale = isWall ? 0.76f : 1.63f;
+            float sitScale = isOnBench ? 0.6f : 1.0f;
+            meshParent.localScale = Vector3.one * (baseScale * userHeightScale * sitScale);
 
-            if (_isWall && !_isOnBench)
+            if (isWall && !isOnBench)
             {
                 float avatarOffsetY = 0f;
                 if (puppet != null &&
                     puppet.Pca?.PlayerAvatarOffsetManager != null &&
-                    (puppet.transform.position - transform.position).sqrMagnitude <= AimMaxDistanceSq)
+                    (puppet.transform.position - dildoTransform.position).sqrMagnitude <= AimMaxDistanceSq)
                 {
                     avatarOffsetY = puppet.Pca.PlayerAvatarOffsetManager.OffsetY;
                 }
 
-                var lp = _meshParent.localPosition;
-                _meshParent.localPosition = new Vector3(lp.x, (_initMeshY * _ownerHeightScale) + avatarOffsetY, lp.z);
+                var lp = meshParent.localPosition;
+                meshParent.localPosition = new Vector3(lp.x, (initMeshY * userHeightScale) + avatarOffsetY, lp.z);
             }
         }
 
-        if (_isOnBench && _heelScaleTarget != null)
+        if (isOnBench && heelScaleTarget != null)
         {
-            float scaleX = ((_ownerCustomizeHeight - 120) * 0.002f) + 0.65f;
-            _heelScaleTarget.localScale = new Vector3(scaleX, _initHeelScaleTargetScale.y, _initHeelScaleTargetScale.z);
+            float scaleX = ((userCustomizeHeight - 120) * 0.002f) + 0.65f;
+            heelScaleTarget.localScale = new Vector3(scaleX, initHeelScaleTargetScale.y, initHeelScaleTargetScale.z);
         }
-    }
 
-    private void UpdateAiming(PuppetAvatarController? puppet)
-    {
-        if (_directBone == null)
+        if (directBone == null)
             return;
 
-        Transform? aimTarget = ResolveAimTarget(puppet);
+        Transform? aimTarget = ResolveAimTarget(dildoTransform, puppet, isOnBench, benchDildoState);
         if (aimTarget != null)
         {
-            _directBone.localRotation = _initLookAtRotation;
-            _directBone.LookAt(aimTarget.position, _directBone.up);
+            directBone.localRotation = initLookAtRotation;
+            directBone.LookAt(aimTarget.position, directBone.up);
             return;
         }
 
-        if (!_isWall)
-            _directBone.LookAt(_directBone.position + Vector3.up * 10000f, _directBone.up);
+        if (!isWall)
+            directBone.LookAt(directBone.position + Vector3.up * 10000f, directBone.up);
     }
 
-    private Transform? ResolveAimTarget(PuppetAvatarController? puppet)
+    private static Transform? ResolveAimTarget(
+        Transform dildoTransform,
+        PuppetAvatarController? puppet,
+        bool isOnBench,
+        ChairSitController.DildoState benchDildoState)
     {
         if (puppet == null || puppet.SafeGameObject == null || !puppet.SafeGameObject.activeInHierarchy)
             return null;
@@ -193,16 +241,16 @@ public class RemotePlacedDildoController : MonoBehaviour
         if (referencer == null || currentAction == null)
             return null;
 
-        if ((puppet.transform.position - transform.position).sqrMagnitude > AimMaxDistanceSq)
+        if ((puppet.transform.position - dildoTransform.position).sqrMagnitude > AimMaxDistanceSq)
             return null;
 
         var actionType = currentAction.type;
-        if (_isOnBench)
+        if (isOnBench)
         {
             if (!IsBenchDildoSittingAction(actionType))
                 return null;
 
-            return _benchDildoState == ChairSitController.DildoState.PutAnal
+            return benchDildoState == ChairSitController.DildoState.PutAnal
                 ? referencer.DildoTargetAnal
                 : referencer.DildoTargetPussy;
         }
