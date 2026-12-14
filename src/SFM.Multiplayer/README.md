@@ -37,7 +37,6 @@ The default hotkey to open the UI is `F8`, this can be changed in the settings.
 
 I will try to resolve these things in the future but no guarantee. The mod is currently functional and enjoyable.
 
-- Objects placed by others players are non-interactable
 - Futanari pill does not work
 - NPC doorbells get broken when someone gets caught
 - Particles are missing
