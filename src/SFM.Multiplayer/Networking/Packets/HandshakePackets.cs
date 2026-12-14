@@ -8,10 +8,10 @@ namespace SFM.Multiplayer.Networking.Serialization.Packets;
 [Packet(PacketType.ClientJoinRequest, PacketChannel.Reliable, PacketTarget.Host)]
 public class PacketClientJoinRequest : BasePacket
 {
-    public string Version = string.Empty;
-    public string PlayerName = string.Empty;
-    public StageType CurrentStage;
-    public string Password = string.Empty;
+    public string Version = string.Empty; // DO NOT CHANGE: Required for compatibility with different versions
+    public string PlayerName = string.Empty; // DO NOT CHANGE: Required for compatibility with different versions
+    public StageType CurrentStage; // DO NOT CHANGE: Required for compatibility with different versions
+    public string Password = string.Empty; // DO NOT CHANGE: Required for compatibility with different versions
 
     public override void Serialize(BinaryWriter writer)
     {
@@ -43,8 +43,8 @@ public struct PeerInfoSnapshot
 [Packet(PacketType.ClientJoinResponse, PacketChannel.Reliable, PacketTarget.Client)]
 public class PacketClientJoinResponse : BasePacket
 {
-    public ulong AssignedPeerId;
-    public string RejectReason = string.Empty;
+    public ulong AssignedPeerId; // DO NOT CHANGE: Required for compatibility with different versions
+    public string RejectReason = string.Empty; // DO NOT CHANGE: Required for compatibility with different versions
     public bool Accepted => RejectReason.Length <= 0;
 
     public ulong HostPeerId;
