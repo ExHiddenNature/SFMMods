@@ -10,22 +10,8 @@ on:
 
 jobs:
   build:
-    name: Build (${{ matrix.project.name }})
+    name: Build
     runs-on: windows-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        project:
-          - name: SFM.CustomMissionsFix
-            path: src/SFM.CustomMissionsFix/SFM.CustomMissionsFix.csproj
-          - name: SFM.CustomMissionsManager
-            path: src/SFM.CustomMissionsManager/SFM.CustomMissionsManager.csproj
-          - name: SFM.Multiplayer
-            path: src/SFM.Multiplayer/SFM.Multiplayer.csproj
-          - name: SFM.Multiplayer.Leashes
-            path: src/SFM.Multiplayer.Plugins/SFM.Multiplayer.Leashes/SFM.Multiplayer.Leashes.csproj
-          - name: SFM.WindowResize
-            path: src/SFM.WindowResize/SFM.WindowResize.csproj
 
     steps:
       - name: Checkout repository recursively
@@ -39,36 +25,71 @@ jobs:
         with:
           dotnet-version: 6.0.x
 
-      - name: Build project (Release)
+      - name: Build solution (Release)
         shell: pwsh
         run: |
           if ("${{ github.ref_type }}" -eq "tag") {
             $version = "${{ github.ref_name }}" -replace '^v', ''
             Write-Host "Building release version $version"
-            dotnet build ${{ matrix.project.path }} -c Release -p:Version=$version
+            dotnet build SFMMods.slnx -c Release -p:Version=$version
           } else {
             Write-Host "Building development version (default from Directory.Build.props)"
-            dotnet build ${{ matrix.project.path }} -c Release
+            dotnet build SFMMods.slnx -c Release
           }
 
       - name: Prepare build artifacts
         shell: pwsh
         run: |
-          $projectDir = Split-Path -Parent "${{ matrix.project.path }}"
-          $binDir = Join-Path $projectDir "bin/Release"
-          $distDir = "dist"
+          $mods = @(
+            @{ Name = "SFM.CustomMissionsFix";     BinDir = "src/SFM.CustomMissionsFix/bin/Release" }
+            @{ Name = "SFM.CustomMissionsManager"; BinDir = "src/SFM.CustomMissionsManager/bin/Release" }
+            @{ Name = "SFM.Multiplayer";           BinDir = "src/SFM.Multiplayer/bin/Release" }
+            @{ Name = "SFM.Multiplayer.Leashes";   BinDir = "src/SFM.Multiplayer.Plugins/SFM.Multiplayer.Leashes/bin/Release" }
+            @{ Name = "SFM.WindowResize";          BinDir = "src/SFM.WindowResize/bin/Release" }
+          )
 
-          New-Item -ItemType Directory -Path $distDir -Force | Out-Null
+          foreach ($mod in $mods) {
+            $dest = Join-Path "dist" $mod.Name
+            New-Item -ItemType Directory -Path $dest -Force | Out-Null
 
-          Get-ChildItem -Path $binDir -File | Where-Object { $_.Extension -in '.dll', '.pdb' } | ForEach-Object {
-            Copy-Item -Path $_.FullName -Destination $distDir -Force
+            Get-ChildItem -Path $mod.BinDir -File | Where-Object { $_.Extension -in '.dll', '.pdb' } | ForEach-Object {
+              Copy-Item -Path $_.FullName -Destination $dest -Force
+            }
           }
 
-      - name: Upload build artifact
+      - name: Upload SFM.CustomMissionsFix artifact
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.project.name }}
-          path: dist/
+          name: SFM.CustomMissionsFix
+          path: dist/SFM.CustomMissionsFix/
+          if-no-files-found: error
+
+      - name: Upload SFM.CustomMissionsManager artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: SFM.CustomMissionsManager
+          path: dist/SFM.CustomMissionsManager/
+          if-no-files-found: error
+
+      - name: Upload SFM.Multiplayer artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: SFM.Multiplayer
+          path: dist/SFM.Multiplayer/
+          if-no-files-found: error
+
+      - name: Upload SFM.Multiplayer.Leashes artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: SFM.Multiplayer.Leashes
+          path: dist/SFM.Multiplayer.Leashes/
+          if-no-files-found: error
+
+      - name: Upload SFM.WindowResize artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: SFM.WindowResize
+          path: dist/SFM.WindowResize/
           if-no-files-found: error
 
   release:
