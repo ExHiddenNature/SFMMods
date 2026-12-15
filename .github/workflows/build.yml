@@ -12,6 +12,8 @@ jobs:
   build:
     name: Build
     runs-on: windows-latest
+    outputs:
+      source_date_epoch: ${{ steps.meta.outputs.source_date_epoch }}
 
     steps:
       - name: Checkout repository recursively
@@ -19,6 +21,14 @@ jobs:
         with:
           submodules: recursive
           fetch-depth: 0
+
+      - name: Record commit timestamp
+        id: meta
+        shell: pwsh
+        run: |
+          $epoch = (git log -1 --format=%ct).Trim()
+          if (-not $epoch) { $epoch = "315532800" }
+          "source_date_epoch=$epoch" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
       - name: Setup .NET
         uses: actions/setup-dotnet@v6
@@ -31,10 +41,10 @@ jobs:
           if ("${{ github.ref_type }}" -eq "tag") {
             $version = "${{ github.ref_name }}" -replace '^v', ''
             Write-Host "Building release version $version"
-            dotnet build SFMMods.slnx -c Release -p:Version=$version
+            dotnet build SFMMods.slnx -c Release -p:Version=$version -p:ContinuousIntegrationBuild=true
           } else {
             Write-Host "Building development version (default from Directory.Build.props)"
-            dotnet build SFMMods.slnx -c Release
+            dotnet build SFMMods.slnx -c Release -p:ContinuousIntegrationBuild=true
           }
 
       - name: Prepare build artifacts
@@ -106,15 +116,48 @@ jobs:
         with:
           path: release-assets
 
-      - name: Package release archives
+      - name: Package deterministic release archives
+        env:
+          SOURCE_DATE_EPOCH: ${{ needs.build.outputs.source_date_epoch }}
         run: |
-          mkdir -p release-files
-          for dir in release-assets/*/; do
-            [ -d "$dir" ] || continue
-            mod_name=$(basename "$dir")
-            echo "Packaging $mod_name..."
-            (cd "$dir" && zip -r "$GITHUB_WORKSPACE/release-files/${mod_name}.zip" *)
-          done
+          python3 - <<'PY'
+          import os
+          import time
+          import zipfile
+
+          epoch = max(315532800, int(os.environ.get("SOURCE_DATE_EPOCH") or 315532800))
+          epoch -= epoch % 2
+          fixed_dt = time.gmtime(epoch)[:6]
+
+          os.makedirs("release-files", exist_ok=True)
+          assets_root = "release-assets"
+
+          for mod_name in sorted(os.listdir(assets_root)):
+              mod_dir = os.path.join(assets_root, mod_name)
+              if not os.path.isdir(mod_dir):
+                  continue
+
+              zip_path = os.path.join("release-files", f"{mod_name}.zip")
+              print(f"Packaging {zip_path} at UTC {fixed_dt}...")
+
+              files = []
+              for root, _, filenames in os.walk(mod_dir):
+                  for filename in filenames:
+                      full_path = os.path.join(root, filename)
+                      rel_path = os.path.relpath(full_path, mod_dir).replace(os.sep, "/")
+                      files.append((rel_path, full_path))
+              files.sort(key=lambda item: item[0])
+
+              with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+                  for rel_path, full_path in files:
+                      with open(full_path, "rb") as f:
+                          data = f.read()
+                      zi = zipfile.ZipInfo(filename=rel_path, date_time=fixed_dt)
+                      zi.compress_type = zipfile.ZIP_DEFLATED
+                      zi.create_system = 3
+                      zi.external_attr = 0o100644 << 16
+                      zf.writestr(zi, data, compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
+          PY
           ls -la release-files/
 
       - name: Release

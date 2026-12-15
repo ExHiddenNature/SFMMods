@@ -12,7 +12,13 @@
 		<OutputPath>$(MSBuildThisFileDirectory)UniverseLib\Release\UniverseLib.Il2Cpp.Interop\</OutputPath>
 		<DefineConstants>$(DefineConstants);CPP;INTEROP</DefineConstants>
 		<AssemblyName>UniverseLib.BIE.IL2CPP.Interop</AssemblyName>
+		<Deterministic>true</Deterministic>
+		<ContinuousIntegrationBuild Condition="'$(ContinuousIntegrationBuild)' == '' and '$(GITHUB_ACTIONS)' == 'true'">true</ContinuousIntegrationBuild>
 	</PropertyGroup>
+
+	<ItemGroup Condition="'$(ContinuousIntegrationBuild)' == 'true'">
+		<SourceRoot Include="$(MSBuildThisFileDirectory)..\" />
+	</ItemGroup>
 
 	<ItemGroup Condition="('$(Configuration)' == 'Debug' or '$(Configuration)' == 'Release' or '$(Configuration)' == '') and '$(MSBuildProjectName)' == 'UniverseLib'">
 		<PackageReference Include="Il2CppInterop.Common" Version="1.0.0" IncludeAssets="compile" PrivateAssets="all" />

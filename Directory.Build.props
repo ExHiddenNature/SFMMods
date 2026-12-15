@@ -22,6 +22,8 @@
 		<Nullable>enable</Nullable>
 		<LangVersion>latest</LangVersion>
 		<Version Condition="'$(Version)' == ''">0.0.0-dev</Version>
+		<Deterministic>true</Deterministic>
+		<ContinuousIntegrationBuild Condition="'$(ContinuousIntegrationBuild)' == '' and '$(GITHUB_ACTIONS)' == 'true'">true</ContinuousIntegrationBuild>
 		<AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
 		<RestoreAdditionalProjectSources>
 			https://api.nuget.org/v3/index.json;
@@ -43,9 +45,13 @@
 		<ProjectReference Include="$(MSBuildThisFileDirectory)ThirdParty\UniverseLib\src\UniverseLib.csproj" />
 	</ItemGroup>
 
+	<ItemGroup Condition="'$(ContinuousIntegrationBuild)' == 'true'">
+		<SourceRoot Include="$(MSBuildThisFileDirectory)" />
+	</ItemGroup>
+
 	<ItemGroup>
-		<PackageReference Include="BepInEx.Unity.IL2CPP" Version="6.0.0-be.*" IncludeAssets="compile" />
-		<PackageReference Include="BepInEx.PluginInfoProps" Version="2.*" />
+		<PackageReference Include="BepInEx.Unity.IL2CPP" Version="6.0.0-be.793" IncludeAssets="compile" />
+		<PackageReference Include="BepInEx.PluginInfoProps" Version="2.1.0" />
 	</ItemGroup>
 
 	<ItemGroup Condition="Exists('$(InteropFolder)\Assembly-CSharp.dll')">
