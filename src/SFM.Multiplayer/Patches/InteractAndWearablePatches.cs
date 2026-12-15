@@ -130,6 +130,13 @@ public static class InteractAndWearablePatches
         }
     }
 
+    [HarmonyPatch(typeof(InteractMenuPanelView), nameof(InteractMenuPanelView.OnDestroy))]
+    [HarmonyPostfix]
+    public static void InteractMenuPanelView_OnDestroy_Postfix()
+    {
+        BackpackManager.IsCustomInteractMenuOpen = false;
+    }
+
     [HarmonyPatch(typeof(InteractAreaController), nameof(InteractAreaController.OnInteract))]
     [HarmonyPrefix]
     public static bool InteractAreaController_OnInteract_Prefix(InteractAreaController __instance, InteractEvent evt)
@@ -138,6 +145,13 @@ public static class InteractAndWearablePatches
         {
             if (evt?.Model?.Controller == null || evt.Model.Controller != __instance)
                 return true;
+
+            var puppetInteract = __instance.GetComponent<PuppetInteractMarker>();
+            if (puppetInteract != null)
+            {
+                PlayerInteractionManager.HandlePlayerInteract(puppetInteract.PeerId);
+                return false;
+            }
 
             var marker = __instance.GetComponentInParent<RemotePlacedItemMarker>();
             if (marker == null)

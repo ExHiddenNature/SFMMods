@@ -134,6 +134,18 @@ internal sealed class MultiplayerApiImpl : IMultiplayerApi
         return !string.IsNullOrEmpty(channelId) && _channels.ContainsKey(channelId);
     }
 
+    public IDisposable RegisterPlayerInteraction(
+        string id,
+        Func<PlayerInteractionContext, IReadOnlyList<InteractMenuOption>?> optionsProvider)
+    {
+        return PlayerInteractionManager.RegisterProvider(id, optionsProvider);
+    }
+
+    public void OpenInteractMenu(IReadOnlyList<InteractMenuOption> options)
+    {
+        PlayerInteractionManager.OpenInteractMenu(options);
+    }
+
     internal void UnregisterChannel(PluginChannelImpl channel)
     {
         if (_channels.TryGetValue(channel.ChannelId, out var registered) && ReferenceEquals(registered, channel))

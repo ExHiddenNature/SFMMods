@@ -20,7 +20,7 @@ namespace SFM.Multiplayer.Api;
 /// </remarks>
 public static class MultiplayerApi
 {
-    public const int CurrentApiVersion = 1;
+    public const int CurrentApiVersion = 2;
 
     /// <summary>
     /// Singleton modding API instance. Safe to access during <c>BasePlugin.Load()</c>.
@@ -94,4 +94,18 @@ public interface IMultiplayerApi
     event Action<StageHostChangedEventArgs>? StageHostChanged;
     event Action<PlayerAvatarEventArgs>? PlayerAvatarSpawned;
     event Action<PlayerAvatarEventArgs>? PlayerAvatarDespawning;
+
+    /// <summary>
+    /// Registers a dynamic interaction provider evaluated when the local player approaches a remote player.
+    /// Pressing Interact (F) opens the native interact menu with options from all registered providers.
+    /// Dispose the returned handle (e.g. in <c>BasePlugin.Unload()</c>) to remove the options immediately.
+    /// </summary>
+    IDisposable RegisterPlayerInteraction(
+        string id,
+        Func<PlayerInteractionContext, IReadOnlyList<InteractMenuOption>?> optionsProvider);
+
+    /// <summary>
+    /// Opens the game's native <c>InteractMenuPanelView</c> populated with custom options.
+    /// </summary>
+    void OpenInteractMenu(IReadOnlyList<InteractMenuOption> options);
 }

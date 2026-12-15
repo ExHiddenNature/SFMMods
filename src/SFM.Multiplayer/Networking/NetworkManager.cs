@@ -333,6 +333,7 @@ public static class NetworkManager
             Peers.Clear();
             PlayerSyncManager.ClearPendingCustomization();
             StageOwnershipManager.ClearAll();
+            PlayerInteractionManager.ClearAll();
             RemotePlayerManager.ClearAll();
 
             if (wasConnected)

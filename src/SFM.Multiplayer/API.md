@@ -119,6 +119,29 @@ channel.MessageReceived += msg =>
   - Recommended maximum for `ChannelDelivery.Unreliable`: **<= 1,100 bytes** to fit within UDP/relay MTU without fragmentation or drops.
 - **Main-thread execution**: All `MessageReceived` and lifecycle events run on the Unity main thread during `Update()`.
 
+### Player Interaction Registry (`[F]` Prompt & Native Menu — API v2+)
+
+Multiple sister mods can register proximity `[F]` interactions on remote players without colliding over hotkeys or `InteractMenuPanelView` patches:
+
+```csharp
+IDisposable handle = MultiplayerApi.Instance.RegisterPlayerInteraction(
+    "com.author.mymod:actions",
+    ctx =>
+    {
+        // Return null or empty to hide options for ctx.Target
+        return new[]
+        {
+            new InteractMenuOption("Wave", () => WaveAt(ctx.Target), priority: 10),
+        };
+    });
+
+// Dispose on plugin unload so options disappear immediately:
+handle.Dispose();
+```
+
+- When `LocalPlayer` approaches a remote puppet for which at least one registered provider returns an option, `SFM.Multiplayer` displays `<PlayerName> [F]` and opens the native `InteractMenuPanelView` when pressed.
+- Sister mods can also open the same native menu for custom world interactables (such as wall anchors) via `MultiplayerApi.Instance.OpenInteractMenu(options)`.
+
 ---
 
 ## Example: Leash Mod Pattern

@@ -176,6 +176,7 @@ public static class RemotePlayerManager
         }
 
         PlacedObjectSyncManager.OnPeerRemoved(peerId);
+        PlayerInteractionManager.Update();
     }
 
     public static void OnPeerStageChanged(ulong peerId, StageType stage)
@@ -218,6 +219,7 @@ public static class RemotePlayerManager
 
     public static void OnStageUnloading()
     {
+        PlayerInteractionManager.UnregisterActivePrompt();
         PruneDeadInstances();
 
         foreach (var instance in _instances.Values)
@@ -229,10 +231,12 @@ public static class RemotePlayerManager
         PruneDeadInstances();
         EnsureRemotePlayersSpawned(NetworkManager.LocalStage);
         RefreshAllStageVisibility();
+        PlayerInteractionManager.Update();
     }
 
     public static void ClearSceneInstances()
     {
+        PlayerInteractionManager.UnregisterActivePrompt();
         foreach (var (peerId, instance) in _instances)
         {
             var go = instance.GameObject;
@@ -273,6 +277,7 @@ public static class RemotePlayerManager
         PruneDeadInstances();
         EnsureRemotePlayersSpawned(NetworkManager.LocalStage);
         RefreshAllStageVisibility();
+        PlayerInteractionManager.Update();
     }
 
     public static void ApplyCustomization(ulong peerId, PacketPlayerCustomization packet)
@@ -372,6 +377,7 @@ public static class RemotePlayerManager
             }
 
             var instance = new RemotePlayerInstance(peer.PeerId, avatar);
+            PlayerInteractionManager.AttachToPuppet(avatar, peer);
 
             // Apply customization before equipment so hair, body sliders, and censors are in place for outfit adjusters
             instance.ApplyCustomization(peer.LastCustomization ?? PacketPlayerCustomization.CreateDefault(peer.PeerId));
