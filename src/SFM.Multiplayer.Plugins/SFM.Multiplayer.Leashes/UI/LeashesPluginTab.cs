@@ -2,10 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
-using ExposureUnnoticed2.Object3D.IngameManager;
 using ExposureUnnoticed2.Object3D.Player.Scripts;
-using ExposureUnnoticed2.Scripts.Base;
-using ExposureUnnoticed2.Scripts.InGame;
 using SFM.Multiplayer.Api;
 using SFM.Multiplayer.Leashes.Core;
 using UnityEngine;
@@ -13,12 +10,11 @@ using UnityEngine.Events;
 using UnityEngine.UI;
 using UniverseLib.UI;
 using UniverseLib.UI.Models;
-using UniverseLib.UI.Panels;
 using UniverseLib.UI.Widgets;
 
 namespace SFM.Multiplayer.Leashes.UI
 {
-    public class LeashesPanel : PanelBase
+    public sealed class LeashesPluginTab
     {
         private static readonly Color PanelBgColor = new(0.11f, 0.11f, 0.13f, 0.96f);
         private static readonly Color HeaderBgColor = new(0.16f, 0.16f, 0.19f);
@@ -30,103 +26,66 @@ namespace SFM.Multiplayer.Leashes.UI
         private static readonly Color WarningYellow = new(0.95f, 0.78f, 0.30f);
         private static readonly Color TextMuted = new(0.68f, 0.68f, 0.74f);
 
-        public override string Name => "Leashes (SFM.Multiplayer)";
-        public override int MinWidth => 400;
-        public override int MinHeight => 460;
-        public override Vector2 DefaultAnchorMin => new(0.66f, 0.20f);
-        public override Vector2 DefaultAnchorMax => new(0.96f, 0.86f);
+        private static readonly (string Name, string Hex)[] PresetColors =
+        {
+            ("Crimson", "#A8202A"),
+            ("Pink", "#E0569C"),
+            ("Black", "#222226"),
+            ("White", "#EDEDED"),
+            ("Blue", "#3B82F6"),
+            ("Purple", "#9333EA"),
+            ("Gold", "#EAB308"),
+        };
 
-        private Text _statusLabel = null!;
-        private Text _radiusValueLabel = null!;
-        private Text _sagValueLabel = null!;
-        private Text _thicknessValueLabel = null!;
-        private GameObject _scrollContent = null!;
-        private ScrollRect? _scrollRect;
-        private AutoSliderScrollbar _autoScrollbar = null!;
+        private readonly GameObject _root;
+        private readonly Text _statusLabel;
+        private readonly Text _radiusValueLabel;
+        private readonly Text _sagValueLabel;
+        private readonly Text _thicknessValueLabel;
+
+        private readonly Image _colorSwatch;
+        private readonly InputFieldRef _hexInput;
+        private readonly ButtonRef _pickColorBtn;
+        private readonly GameObject _colorPickerPanel;
+        private readonly Slider _redSlider;
+        private readonly Slider _greenSlider;
+        private readonly Slider _blueSlider;
+        private readonly Text _redValueLabel;
+        private readonly Text _greenValueLabel;
+        private readonly Text _blueValueLabel;
+
+        private readonly GameObject _scrollContent;
+        private readonly ScrollRect? _scrollRect;
+        private readonly AutoSliderScrollbar _autoScrollbar;
 
         private readonly List<ButtonRef> _staticButtons = new();
         private readonly List<UnityAction> _staticClickActions = new();
+        private readonly List<UnityAction<float>> _sliderActions = new();
         private readonly List<ButtonRef> _dynamicButtons = new();
         private readonly List<UnityAction> _dynamicClickActions = new();
 
         private string _lastStateSignature = string.Empty;
         private float _nextRefreshAt;
-        private bool _isActiveInitialized;
-        private bool _savedCursorVisible;
+        private bool _isColorPickerOpen;
+        private bool _updatingColorUi;
 
-        public LeashesPanel(UIBase owner) : base(owner)
+        public LeashesPluginTab(GameObject parent)
         {
-        }
-
-        public override void SetActive(bool active)
-        {
-            bool wasEnabled = Enabled;
-            if (_isActiveInitialized && wasEnabled == active)
-                return;
-            _isActiveInitialized = true;
-
-            if (active && !wasEnabled)
-                _savedCursorVisible = CursorController.Instance != null ? CursorController.Instance.IsVisible : Cursor.visible;
-
-            base.SetActive(active);
-
-            try
-            {
-                UniversalUI.SetUIActive(MyPluginInfo.PLUGIN_GUID, active);
-            }
-            catch { }
-
-            SyncCursorState(active);
-
-            if (active)
-                Refresh(force: true);
-        }
-
-        public void UpdatePanel()
-        {
-            if (!Enabled)
-                return;
-
-            if (Time.unscaledTime >= _nextRefreshAt)
-            {
-                _nextRefreshAt = Time.unscaledTime + 0.25f;
-                Refresh(force: false);
-            }
-        }
-
-        public void Refresh(bool force = false)
-        {
-            if (_statusLabel == null || _scrollContent == null)
-                return;
-
-            UpdateSettingsLabels();
-            UpdateStatusBanner();
-
-            string signature = BuildStateSignature();
-            if (!force && string.Equals(signature, _lastStateSignature, StringComparison.Ordinal))
-                return;
-
-            _lastStateSignature = signature;
-            RebuildDynamicLists();
-        }
-
-        protected override void ConstructPanelContent()
-        {
-            var root = UIFactory.CreateVerticalGroup(
-                ContentRoot,
-                "LeashesRoot",
+            _root = UIFactory.CreateVerticalGroup(
+                parent,
+                "LeashesTabRoot",
                 true,
                 false,
                 true,
                 true,
                 6,
-                new Vector4(6, 6, 6, 6),
+                new Vector4(4, 4, 4, 4),
                 PanelBgColor);
-            UIFactory.SetLayoutElement(root, flexibleWidth: 9999, flexibleHeight: 9999);
+            UIFactory.SetLayoutElement(_root, flexibleWidth: 9999, flexibleHeight: 9999);
 
             // Status Banner
             var statusBox = UIFactory.CreateVerticalGroup(
-                root,
+                _root,
                 "StatusBox",
                 true,
                 false,
@@ -150,7 +109,7 @@ namespace SFM.Multiplayer.Leashes.UI
 
             // Rope & Radius Settings Box
             var settingsBox = UIFactory.CreateVerticalGroup(
-                root,
+                _root,
                 "SettingsBox",
                 true,
                 false,
@@ -159,7 +118,7 @@ namespace SFM.Multiplayer.Leashes.UI
                 4,
                 new Vector4(8, 6, 8, 6),
                 ElementBgColor);
-            UIFactory.SetLayoutElement(settingsBox, minHeight: 108, preferredHeight: 108, flexibleWidth: 9999, flexibleHeight: 0);
+            UIFactory.SetLayoutElement(settingsBox, flexibleWidth: 9999, flexibleHeight: 0);
 
             var settingsTitle = UIFactory.CreateLabel(
                 settingsBox,
@@ -193,9 +152,98 @@ namespace SFM.Multiplayer.Leashes.UI
                 () => AdjustThickness(-0.004f),
                 () => AdjustThickness(0.004f));
 
+            // Color row: label + live swatch + hex input + Pick toggle
+            var colorRow = UIFactory.CreateHorizontalGroup(
+                settingsBox,
+                "ColorRow",
+                false,
+                false,
+                true,
+                true,
+                6,
+                new Vector4(2, 1, 2, 1),
+                Color.clear,
+                TextAnchor.MiddleLeft);
+            UIFactory.SetLayoutElement(colorRow, minHeight: 24, preferredHeight: 24, flexibleWidth: 9999, flexibleHeight: 0);
+
+            var colorTitle = UIFactory.CreateLabel(colorRow, "ColorTitle", "Rope Color", TextAnchor.MiddleLeft, Color.white, true, 12);
+            colorTitle.raycastTarget = false;
+            UIFactory.SetLayoutElement(colorTitle.gameObject, minWidth: 110, flexibleWidth: 9999);
+
+            var swatchObj = UIFactory.CreateUIObject("ColorSwatch", colorRow);
+            UIFactory.SetLayoutElement(swatchObj, minWidth: 24, preferredWidth: 24, minHeight: 20, preferredHeight: 20, flexibleWidth: 0, flexibleHeight: 0);
+            _colorSwatch = swatchObj.AddComponent<Image>();
+            _colorSwatch.raycastTarget = false;
+
+            _hexInput = UIFactory.CreateInputField(colorRow, "RopeColorHexInput", "#A8202A");
+            UIFactory.SetLayoutElement(_hexInput.Component.gameObject, minWidth: 82, preferredWidth: 82, minHeight: 22, preferredHeight: 22, flexibleWidth: 0, flexibleHeight: 0);
+            _hexInput.OnValueChanged += OnHexInputChanged;
+
+            _pickColorBtn = CreatePanelButton(colorRow, "PickColorBtn", "Pick", ButtonNormalColor, 54, 22, ToggleColorPicker, isDynamic: false);
+
+            // Collapsible RGB + Presets Color Picker
+            _colorPickerPanel = UIFactory.CreateVerticalGroup(
+                settingsBox,
+                "ColorPickerPanel",
+                true,
+                false,
+                true,
+                true,
+                4,
+                new Vector4(6, 5, 6, 5),
+                HeaderBgColor);
+            UIFactory.SetLayoutElement(_colorPickerPanel, flexibleWidth: 9999, flexibleHeight: 0);
+
+            var presetsRow = UIFactory.CreateHorizontalGroup(
+                _colorPickerPanel,
+                "PresetsRow",
+                false,
+                false,
+                true,
+                true,
+                4,
+                new Vector4(0, 1, 0, 1),
+                Color.clear,
+                TextAnchor.MiddleLeft);
+            UIFactory.SetLayoutElement(presetsRow, minHeight: 22, preferredHeight: 22, flexibleWidth: 9999, flexibleHeight: 0);
+
+            var presetsLabel = UIFactory.CreateLabel(presetsRow, "PresetsLabel", "Presets:", TextAnchor.MiddleLeft, TextMuted, true, 11);
+            presetsLabel.raycastTarget = false;
+            UIFactory.SetLayoutElement(presetsLabel.gameObject, minWidth: 52, preferredWidth: 52, flexibleWidth: 0);
+
+            for (int i = 0; i < PresetColors.Length; i++)
+            {
+                string presetName = PresetColors[i].Name;
+                string presetHex = PresetColors[i].Hex;
+                if (!ColorUtility.TryParseHtmlString(presetHex, out Color presetColor))
+                    presetColor = Color.white;
+
+                CreatePanelButton(presetsRow, $"Preset_{presetName}", string.Empty, presetColor, 22, 18, () =>
+                {
+                    ApplyColorFromHex(presetHex, updateHexInput: true);
+                }, isDynamic: false);
+            }
+
+            (_redSlider, _redValueLabel) = CreateColorSliderRow(_colorPickerPanel, "Red", "R", new Color(0.85f, 0.30f, 0.30f));
+            (_greenSlider, _greenValueLabel) = CreateColorSliderRow(_colorPickerPanel, "Green", "G", new Color(0.35f, 0.85f, 0.45f));
+            (_blueSlider, _blueValueLabel) = CreateColorSliderRow(_colorPickerPanel, "Blue", "B", new Color(0.38f, 0.65f, 0.98f));
+
+            _colorPickerPanel.SetActive(false);
+
+            var settingsNote = UIFactory.CreateLabel(
+                settingsBox,
+                "SettingsNote",
+                "Note: These settings only apply to newly created leashes.",
+                TextAnchor.MiddleLeft,
+                TextMuted,
+                true,
+                11);
+            settingsNote.raycastTarget = false;
+            UIFactory.SetLayoutElement(settingsNote.gameObject, minHeight: 16, preferredHeight: 16, flexibleWidth: 9999, flexibleHeight: 0);
+
             // Scroll Area for Held Leashes + Stage Players
             var scrollObj = UIFactory.CreateScrollView(
-                root,
+                _root,
                 "LeashesScroll",
                 out _scrollContent,
                 out _autoScrollbar,
@@ -203,7 +251,169 @@ namespace SFM.Multiplayer.Leashes.UI
             UIFactory.SetLayoutElement(scrollObj, minHeight: 140, flexibleWidth: 9999, flexibleHeight: 9999);
             _scrollRect = scrollObj.GetComponent<ScrollRect>();
 
+            SyncColorControlsFromConfig(updateHexInput: true);
             Refresh(force: true);
+        }
+
+        public void Update()
+        {
+            if (_root == null || !_root.activeInHierarchy)
+                return;
+
+            if (Time.unscaledTime >= _nextRefreshAt)
+            {
+                _nextRefreshAt = Time.unscaledTime + 0.25f;
+                Refresh(force: false);
+            }
+        }
+
+        public void Refresh(bool force = false)
+        {
+            if (_statusLabel == null || _scrollContent == null)
+                return;
+
+            UpdateSettingsLabels();
+            UpdateStatusBanner();
+
+            string signature = BuildStateSignature();
+            if (!force && string.Equals(signature, _lastStateSignature, StringComparison.Ordinal))
+                return;
+
+            _lastStateSignature = signature;
+            RebuildDynamicLists();
+        }
+
+        private (Slider Slider, Text ValueLabel) CreateColorSliderRow(
+            GameObject parent,
+            string id,
+            string channelName,
+            Color channelColor)
+        {
+            var row = UIFactory.CreateHorizontalGroup(
+                parent,
+                id + "SliderRow",
+                false,
+                false,
+                true,
+                true,
+                6,
+                new Vector4(0, 0, 0, 0),
+                Color.clear,
+                TextAnchor.MiddleLeft);
+            UIFactory.SetLayoutElement(row, minHeight: 20, preferredHeight: 20, flexibleWidth: 9999, flexibleHeight: 0);
+
+            var label = UIFactory.CreateLabel(row, id + "ChannelLabel", channelName, TextAnchor.MiddleCenter, channelColor, true, 12);
+            label.raycastTarget = false;
+            UIFactory.SetLayoutElement(label.gameObject, minWidth: 16, preferredWidth: 16, flexibleWidth: 0);
+
+            var sliderObj = UIFactory.CreateSlider(row, id + "Slider", out Slider slider);
+            UIFactory.SetLayoutElement(sliderObj, minWidth: 120, minHeight: 18, preferredHeight: 18, flexibleWidth: 9999, flexibleHeight: 0);
+            slider.minValue = 0f;
+            slider.maxValue = 255f;
+            slider.wholeNumbers = true;
+
+            if (slider.fillRect != null)
+            {
+                var fillImg = slider.fillRect.GetComponent<Image>();
+                if (fillImg != null)
+                    fillImg.color = channelColor * 0.75f;
+            }
+
+            var valueLabel = UIFactory.CreateLabel(row, id + "ValueLabel", "0", TextAnchor.MiddleRight, Color.white, true, 11);
+            valueLabel.raycastTarget = false;
+            UIFactory.SetLayoutElement(valueLabel.gameObject, minWidth: 32, preferredWidth: 32, flexibleWidth: 0);
+
+            UnityAction<float> onChanged = (Action<float>)(_ => OnRgbSlidersChanged());
+            _sliderActions.Add(onChanged);
+            slider.onValueChanged.AddListener(onChanged);
+
+            return (slider, valueLabel);
+        }
+
+        private void ToggleColorPicker()
+        {
+            _isColorPickerOpen = !_isColorPickerOpen;
+            _colorPickerPanel.SetActive(_isColorPickerOpen);
+            if (_pickColorBtn.ButtonText != null)
+                _pickColorBtn.ButtonText.text = _isColorPickerOpen ? "Close" : "Pick";
+
+            var rootRect = _root.GetComponent<RectTransform>();
+            if (rootRect != null)
+                LayoutRebuilder.ForceRebuildLayoutImmediate(rootRect);
+        }
+
+        private void OnRgbSlidersChanged()
+        {
+            if (_updatingColorUi)
+                return;
+
+            byte r = (byte)Mathf.Clamp(Mathf.RoundToInt(_redSlider.value), 0, 255);
+            byte g = (byte)Mathf.Clamp(Mathf.RoundToInt(_greenSlider.value), 0, 255);
+            byte b = (byte)Mathf.Clamp(Mathf.RoundToInt(_blueSlider.value), 0, 255);
+
+            string hex = $"#{r:X2}{g:X2}{b:X2}";
+            ApplyColorFromHex(hex, updateHexInput: true);
+        }
+
+        private void OnHexInputChanged(string raw)
+        {
+            if (_updatingColorUi || string.IsNullOrWhiteSpace(raw))
+                return;
+
+            string trimmed = raw.Trim();
+            if (!trimmed.StartsWith("#", StringComparison.Ordinal))
+                trimmed = "#" + trimmed;
+
+            if (trimmed.Length != 7)
+                return;
+
+            if (ColorUtility.TryParseHtmlString(trimmed, out _))
+                ApplyColorFromHex(trimmed.ToUpperInvariant(), updateHexInput: false);
+        }
+
+        private void ApplyColorFromHex(string hex, bool updateHexInput)
+        {
+            Plugin.ConfigService.Config.RopeColorHex = hex;
+            Plugin.ConfigService.SaveConfig();
+            SyncColorControlsFromConfig(updateHexInput);
+        }
+
+        private void SyncColorControlsFromConfig(bool updateHexInput)
+        {
+            string rawHex = Plugin.ConfigService.Config.RopeColorHex ?? "#A8202A";
+            if (!ColorUtility.TryParseHtmlString(rawHex, out Color parsed))
+                parsed = new Color(0.66f, 0.12f, 0.16f, 1f);
+
+            Color32 c32 = parsed;
+            string normalizedHex = $"#{c32.r:X2}{c32.g:X2}{c32.b:X2}";
+
+            _updatingColorUi = true;
+            try
+            {
+                if (_colorSwatch != null)
+                    _colorSwatch.color = parsed;
+
+                if (updateHexInput && _hexInput != null && !string.Equals(_hexInput.Text, normalizedHex, StringComparison.OrdinalIgnoreCase))
+                    _hexInput.Text = normalizedHex;
+
+                if (_redSlider != null)
+                    _redSlider.SetValueWithoutNotify(c32.r);
+                if (_greenSlider != null)
+                    _greenSlider.SetValueWithoutNotify(c32.g);
+                if (_blueSlider != null)
+                    _blueSlider.SetValueWithoutNotify(c32.b);
+
+                if (_redValueLabel != null)
+                    _redValueLabel.text = c32.r.ToString(CultureInfo.InvariantCulture);
+                if (_greenValueLabel != null)
+                    _greenValueLabel.text = c32.g.ToString(CultureInfo.InvariantCulture);
+                if (_blueValueLabel != null)
+                    _blueValueLabel.text = c32.b.ToString(CultureInfo.InvariantCulture);
+            }
+            finally
+            {
+                _updatingColorUi = false;
+            }
         }
 
         private Text CreateStepControlRow(
@@ -443,7 +653,7 @@ namespace SFM.Multiplayer.Leashes.UI
                 {
                     CreatePanelButton(heldHeader, "TieAllBtn", "Tie All to Wall", AccentButtonColor, 96, 22, () =>
                     {
-                        Plugin.Log.LogInfo("[LeashesPanel] Tie All to Wall clicked.");
+                        Plugin.Log.LogInfo("[LeashesTab] Tie All to Wall clicked.");
                         LeashManager.Instance?.AttachAllHeldToWall();
                         Refresh(force: true);
                     }, isDynamic: true);
@@ -451,7 +661,7 @@ namespace SFM.Multiplayer.Leashes.UI
 
                 CreatePanelButton(heldHeader, "ReleaseAllBtn", "Release All", DangerButtonColor, 82, 22, () =>
                 {
-                    Plugin.Log.LogInfo("[LeashesPanel] Release All clicked.");
+                    Plugin.Log.LogInfo("[LeashesTab] Release All clicked.");
                     LeashManager.Instance?.ReleaseAllHeldByLocal();
                     Refresh(force: true);
                 }, isDynamic: true);
@@ -479,7 +689,7 @@ namespace SFM.Multiplayer.Leashes.UI
                     {
                         CreatePanelButton(row, $"Wall_{targetId}", "Wall", AccentButtonColor, 52, 22, () =>
                         {
-                            Plugin.Log.LogInfo($"[LeashesPanel] Wall clicked for target {targetId}.");
+                            Plugin.Log.LogInfo($"[LeashesTab] Wall clicked for target {targetId}.");
                             LeashManager.Instance?.AttachToWall(targetId);
                             Refresh(force: true);
                         }, isDynamic: true);
@@ -487,7 +697,7 @@ namespace SFM.Multiplayer.Leashes.UI
 
                     CreatePanelButton(row, $"Release_{targetId}", "Unleash", DangerButtonColor, 64, 22, () =>
                     {
-                        Plugin.Log.LogInfo($"[LeashesPanel] Unleash clicked for held target {targetId}.");
+                        Plugin.Log.LogInfo($"[LeashesTab] Unleash clicked for held target {targetId}.");
                         LeashManager.Instance?.DetachLeash(targetId, DetachReason.Manual);
                         Refresh(force: true);
                     }, isDynamic: true);
@@ -550,7 +760,7 @@ namespace SFM.Multiplayer.Leashes.UI
                 {
                     CreatePanelButton(row, $"Attach_{peerId}", "Attach", AccentButtonColor, 64, 22, () =>
                     {
-                        Plugin.Log.LogInfo($"[LeashesPanel] Attach clicked for peer {peerId}.");
+                        Plugin.Log.LogInfo($"[LeashesTab] Attach clicked for peer {peerId}.");
                         LeashManager.Instance?.AttachLeash(peerId);
                         Refresh(force: true);
                     }, isDynamic: true);
@@ -561,7 +771,7 @@ namespace SFM.Multiplayer.Leashes.UI
                     {
                         CreatePanelButton(row, $"WallP_{peerId}", "Wall", AccentButtonColor, 52, 22, () =>
                         {
-                            Plugin.Log.LogInfo($"[LeashesPanel] Wall clicked for peer {peerId}.");
+                            Plugin.Log.LogInfo($"[LeashesTab] Wall clicked for peer {peerId}.");
                             LeashManager.Instance?.AttachToWall(peerId);
                             Refresh(force: true);
                         }, isDynamic: true);
@@ -569,7 +779,7 @@ namespace SFM.Multiplayer.Leashes.UI
 
                     CreatePanelButton(row, $"UnleashP_{peerId}", "Unleash", DangerButtonColor, 64, 22, () =>
                     {
-                        Plugin.Log.LogInfo($"[LeashesPanel] Unleash clicked for peer {peerId}.");
+                        Plugin.Log.LogInfo($"[LeashesTab] Unleash clicked for peer {peerId}.");
                         LeashManager.Instance?.DetachLeash(peerId, DetachReason.Manual);
                         Refresh(force: true);
                     }, isDynamic: true);
@@ -578,14 +788,14 @@ namespace SFM.Multiplayer.Leashes.UI
                 {
                     CreatePanelButton(row, $"Grab_{peerId}", "Grab", AccentButtonColor, 52, 22, () =>
                     {
-                        Plugin.Log.LogInfo($"[LeashesPanel] Grab clicked for peer {peerId}.");
+                        Plugin.Log.LogInfo($"[LeashesTab] Grab clicked for peer {peerId}.");
                         LeashManager.Instance?.GrabLeash(peerId);
                         Refresh(force: true);
                     }, isDynamic: true);
 
                     CreatePanelButton(row, $"UnleashOther_{peerId}", "Unleash", DangerButtonColor, 64, 22, () =>
                     {
-                        Plugin.Log.LogInfo($"[LeashesPanel] Unleash clicked for peer {peerId}.");
+                        Plugin.Log.LogInfo($"[LeashesTab] Unleash clicked for peer {peerId}.");
                         LeashManager.Instance?.DetachLeash(peerId, DetachReason.Manual);
                         Refresh(force: true);
                     }, isDynamic: true);
@@ -611,7 +821,7 @@ namespace SFM.Multiplayer.Leashes.UI
                     _scrollRect.verticalNormalizedPosition = 1f;
             }
 
-            var rootRect = ContentRoot != null ? ContentRoot.GetComponent<RectTransform>() : null;
+            var rootRect = _root != null ? _root.GetComponent<RectTransform>() : null;
             if (rootRect != null)
                 LayoutRebuilder.ForceRebuildLayoutImmediate(rootRect);
 
@@ -664,58 +874,6 @@ namespace SFM.Multiplayer.Leashes.UI
             var label = UIFactory.CreateLabel(row, "MutedLabel", message, TextAnchor.MiddleLeft, TextMuted, true, 12);
             label.raycastTarget = false;
             UIFactory.SetLayoutElement(label.gameObject, flexibleWidth: 9999);
-        }
-
-        private void SyncCursorState(bool uiActive)
-        {
-            try
-            {
-                if (uiActive)
-                {
-                    if (CursorController.Instance != null)
-                    {
-                        CursorController.SetVisible(true);
-                    }
-                    else
-                    {
-                        Cursor.lockState = CursorLockMode.None;
-                        Cursor.visible = true;
-                    }
-                }
-                else
-                {
-                    bool inGame = InGameManager.Instance != null;
-                    bool shouldBeVisible;
-
-                    if (inGame)
-                    {
-                        var ui = InGameUiManager.Instance;
-                        bool gameMenuOpen = ui != null &&
-                            (ui.IsOpenSomeUi || (ui.basePanelStack != null && ui.basePanelStack.Count > 0));
-                        shouldBeVisible = gameMenuOpen || _savedCursorVisible;
-                        _savedCursorVisible = false;
-                    }
-                    else
-                    {
-                        shouldBeVisible = true;
-                        _savedCursorVisible = false;
-                    }
-
-                    if (CursorController.Instance != null)
-                    {
-                        CursorController.SetVisible(shouldBeVisible);
-                    }
-                    else
-                    {
-                        Cursor.lockState = shouldBeVisible ? CursorLockMode.None : CursorLockMode.Locked;
-                        Cursor.visible = shouldBeVisible;
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                Plugin.Log.LogError($"[LeashesPanel] Error syncing cursor state: {ex}");
-            }
         }
     }
 }

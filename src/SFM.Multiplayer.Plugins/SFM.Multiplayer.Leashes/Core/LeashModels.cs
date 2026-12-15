@@ -28,6 +28,9 @@ public sealed class LeashRecord
     public Vector3 WallPosition { get; set; }
     public Vector3 WallNormal { get; set; }
     public float Radius { get; set; }
+    public float RopeThickness { get; set; } = 0.018f;
+    public float RopeSagAmount { get; set; } = 0.15f;
+    public string RopeColorHex { get; set; } = "#A8202A";
     public ulong Revision { get; set; }
 
     public LeashRecord Clone()
@@ -41,6 +44,9 @@ public sealed class LeashRecord
             WallPosition = WallPosition,
             WallNormal = WallNormal,
             Radius = Radius,
+            RopeThickness = RopeThickness,
+            RopeSagAmount = RopeSagAmount,
+            RopeColorHex = RopeColorHex,
             Revision = Revision,
         };
     }

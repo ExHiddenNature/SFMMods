@@ -10,8 +10,6 @@ using SFM.Multiplayer.Leashes.Core;
 using SFM.Multiplayer.Leashes.UI;
 using SFM.Multiplayer.Leashes.Visuals;
 using UnityEngine;
-using UniverseLib;
-using UniverseLib.UI;
 
 namespace SFM.Multiplayer.Leashes
 {
@@ -19,21 +17,23 @@ namespace SFM.Multiplayer.Leashes
     [BepInDependency("SFM.Multiplayer", "0.0.0-dev || >=2.2.0")]
     public class Plugin : BasePlugin
     {
+        private const string PluginTabId = "sfm.multiplayer.leashes";
+
         public static new ManualLogSource Log { get; private set; } = null!;
         public static ConfigService ConfigService { get; private set; } = null!;
         public static LeashManager? LeashManager { get; private set; }
-        public static UIBase? UiBase { get; private set; }
-        public static LeashesPanel? Panel { get; private set; }
+        public static LeashesPluginTab? PluginTab { get; private set; }
 
         private Harmony? _harmony;
         private LeashBehaviour? _behaviour;
+        private IDisposable? _pluginTabHandle;
 
         public override void Load()
         {
             Log = base.Log;
-            if (MultiplayerApi.Instance.ApiVersion < 2)
+            if (MultiplayerApi.Instance.ApiVersion < 3)
             {
-                Log.LogError($"{MyPluginInfo.PLUGIN_NAME} requires SFM.Multiplayer >= 2.2.0 (Multiplayer API v2+, found API v{MultiplayerApi.Instance.ApiVersion}).");
+                Log.LogError($"{MyPluginInfo.PLUGIN_NAME} requires SFM.Multiplayer >= 2.2.0 (Multiplayer API v3+, found API v{MultiplayerApi.Instance.ApiVersion}).");
                 return;
             }
 
@@ -47,52 +47,39 @@ namespace SFM.Multiplayer.Leashes
             _harmony = new Harmony(MyPluginInfo.PLUGIN_GUID);
             _harmony.PatchAll(typeof(Plugin).Assembly);
 
-            Universe.Init(1.0f, OnUniverseInitialized, (msg, logType) =>
+            _pluginTabHandle = MultiplayerApi.Instance.RegisterPluginTab(new PluginTabRegistration(
+                PluginTabId,
+                "Leashes",
+                BuildPluginTab)
             {
-                if (logType == LogType.Error || logType == LogType.Exception)
-                    Log.LogWarning($"[UniverseLib] {msg}");
-            }, new UniverseLib.Config.UniverseLibConfig
-            {
-                Force_Unlock_Mouse = false,
-                Disable_EventSystem_Override = true,
-                Allow_UI_Selection_Outside_UIBase = true,
-                Unhollowed_Modules_Folder = System.IO.Path.Combine(Paths.BepInExRootPath, "interop")
+                OnRefresh = () => PluginTab?.Refresh(force: true),
+                OnUpdate = () => PluginTab?.Update(),
+                Order = 0
             });
 
             _behaviour = AddComponent<LeashBehaviour>();
 
-            Log.LogInfo($"{MyPluginInfo.PLUGIN_NAME} v{MyPluginInfo.PLUGIN_VERSION} loaded (hotkey: {ConfigService.Config.ToggleHotkey}).");
+            Log.LogInfo($"{MyPluginInfo.PLUGIN_NAME} v{MyPluginInfo.PLUGIN_VERSION} loaded (integrated into Multiplayer -> Plugins -> Leashes).");
         }
 
-        private static void OnUniverseInitialized()
+        private static void BuildPluginTab(GameObject container)
         {
-            try
-            {
-                UiBase = UniversalUI.RegisterUI(MyPluginInfo.PLUGIN_GUID, null);
-                Panel = new LeashesPanel(UiBase);
-                Panel.SetActive(false);
-            }
-            catch (Exception ex)
-            {
-                Log.LogError($"[Plugin] Failed to initialize Leashes UI: {ex}");
-            }
+            PluginTab = new LeashesPluginTab(container);
         }
 
         public override bool Unload()
         {
             try
             {
+                _pluginTabHandle?.Dispose();
+                _pluginTabHandle = null;
+                PluginTab = null;
+
                 _harmony?.UnpatchSelf();
                 _harmony = null;
 
                 LeashManager?.Dispose();
                 LeashManager = null;
-
-                if (Panel != null)
-                {
-                    Panel.Destroy();
-                    Panel = null;
-                }
 
                 if (_behaviour != null && _behaviour.gameObject != null)
                 {
@@ -111,28 +98,11 @@ namespace SFM.Multiplayer.Leashes
         internal static void OnBehaviourUpdate()
         {
             LeashManager?.Update();
-            Panel?.UpdatePanel();
-
-            KeyCode hotkey = ResolveHotkey();
-            if (hotkey != KeyCode.None && UniverseLib.Input.InputManager.GetKeyDown(hotkey))
-            {
-                if (Panel != null)
-                    Panel.SetActive(!Panel.Enabled);
-            }
         }
 
         internal static void OnBehaviourLateUpdate()
         {
             LeashVisualManager.LateUpdate();
-        }
-
-        private static KeyCode ResolveHotkey()
-        {
-            string raw = ConfigService.Config.ToggleHotkey;
-            if (!string.IsNullOrWhiteSpace(raw) && Enum.TryParse<KeyCode>(raw, true, out var key))
-                return key;
-
-            return KeyCode.F9;
         }
     }
 

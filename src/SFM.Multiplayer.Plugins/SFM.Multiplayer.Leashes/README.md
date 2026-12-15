@@ -4,21 +4,22 @@ A sister mod for [**SFM.Multiplayer**](../../SFM.Multiplayer/README.md) that let
 
 ## Requirements
 
-- **SFM.Multiplayer >= 2.2.0** (requires the `[F]` player interaction registry added in Multiplayer API v2)
+- **SFM.Multiplayer >= 2.2.0** (uses the `[F]` player interaction registry and hosted `Plugins` tab API)
 
-## Menu Hotkey
+## Opening the Menu (`F8` → `Plugins` → `Leashes`)
 
-- Press **`F9`** (default) to toggle the **Leashes** management panel.
-- You can change the hotkey in `BepInEx/config/SFM.Multiplayer.Leashes.json` (`ToggleHotkey`).
+- Press **`F8`** to open the Multiplayer menu and select **`Plugins`** → **`Leashes`**.
+- Settings are stored in `BepInEx/config/SFM.Multiplayer.Leashes.json`.
 
-### What You Can Do in the `F9` Menu
+### What You Can Do in the Leashes Tab
 
 - **Status Banner**: Shows whether you are free, leashed by another player, or tied to a wall.
 - **Leash & Visual Rope Settings**:
   - **Default Radius**: Adjusts the default tether circle radius (`2.0 m` default, `1.0 m` – `10.0 m`).
   - **Rope Sag**: Adjusts how much the visual rope dangles when slack (`0.15 m` default; set to `Straight` / `0` for a straight line).
   - **Rope Thickness**: Adjusts the thickness of the 3D rope (`0.018` default).
-  - Changes are saved automatically to `BepInEx/config/SFM.Multiplayer.Leashes.json`.
+  - **Rope Color**: Enter a `#RRGGBB` hex color or click **Pick** to choose via quick presets and R/G/B sliders (`#A8202A` default).
+  - These settings only apply to newly created leashes and are saved automatically to `BepInEx/config/SFM.Multiplayer.Leashes.json`.
 - **Held Leashes**: View everyone whose leash you are holding, **Wall** / **Tie All to Wall** (when standing near a valid wall anchor surface), or **Unleash** / **Release All**.
 - **Players in Stage**: Quickly **Attach**, **Grab**, **Wall**, or **Unleash** players in your current stage.
 
@@ -32,7 +33,7 @@ A sister mod for [**SFM.Multiplayer**](../../SFM.Multiplayer/README.md) that let
    - **Tie Leash to Wall** *(when holding that player near a valid wall)*: Anchors their leash to the nearby wall surface.
    - **Grab Leash** *(when someone else holds them or they are tied to a wall)*: Transfers the leash holder to you.
    - **Unleash**: Removes the leash.
-3. Alternatively, press **`F9`** and use the panel buttons for any player in the same stage.
+3. Alternatively, open **`F8` → `Plugins` → `Leashes`** and use the buttons for any player in the same stage.
 
 ### Wall Anchors
 

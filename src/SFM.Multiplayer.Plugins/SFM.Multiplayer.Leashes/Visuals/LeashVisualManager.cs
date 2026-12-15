@@ -5,7 +5,6 @@ using ExposureUnnoticed2.Object3D.InteractArea;
 using ExposureUnnoticed2.Object3D.Player.Scripts;
 using ExposureUnnoticed2.Scripts.Base;
 using SFM.Multiplayer.Api;
-using SFM.Multiplayer.Leashes.Configuration;
 using SFM.Multiplayer.Leashes.Core;
 using UnityEngine;
 
@@ -57,9 +56,9 @@ namespace SFM.Multiplayer.Leashes.Visuals
         private static readonly Dictionary<ulong, WallAnchorEntry> _wallAnchorsByTarget = new();
         private static readonly List<ulong> _staleKeys = new();
 
-        private static Material? _wallAnchorMaterial;
-        private static Color _cachedColor = new Color(0.66f, 0.12f, 0.16f, 1f);
-        private static string _cachedColorHex = string.Empty;
+        private static readonly Dictionary<string, Material> _wallAnchorMaterials = new(StringComparer.OrdinalIgnoreCase);
+        private static readonly Dictionary<string, Color> _parsedColors = new(StringComparer.OrdinalIgnoreCase);
+        private static readonly Color DefaultRopeColor = new(0.66f, 0.12f, 0.16f, 1f);
 
         public static void RefreshAll()
         {
@@ -165,10 +164,6 @@ namespace SFM.Multiplayer.Leashes.Visuals
                 return;
             }
 
-            Color ropeColor = ResolveConfiguredColor();
-            float thickness = Mathf.Clamp(Plugin.ConfigService.Config.RopeThickness, 0.004f, 0.08f);
-            float sagAmount = Mathf.Clamp(Plugin.ConfigService.Config.RopeSagAmount, 0f, 1.5f);
-
             foreach (var (targetPeerId, record) in leashes)
             {
                 if (record.AnchorKind == LeashAnchorKind.Wall &&
@@ -187,6 +182,9 @@ namespace SFM.Multiplayer.Leashes.Visuals
                 if (TryResolveNeckWorldPosition(targetPeerId, localStage, out Vector3 neckPos) &&
                     TryResolveAnchorWorldPosition(record, localStage, out Vector3 anchorPos))
                 {
+                    Color ropeColor = ParseRopeColor(record.RopeColorHex);
+                    float thickness = Mathf.Clamp(record.RopeThickness, 0.004f, 0.08f);
+                    float sagAmount = Mathf.Clamp(record.RopeSagAmount, 0f, 1.5f);
                     rope.UpdateGeometry(neckPos, anchorPos, thickness, record.Radius, sagAmount, ropeColor);
                 }
                 else
@@ -213,11 +211,13 @@ namespace SFM.Multiplayer.Leashes.Visuals
         {
             ClearSceneVisuals();
 
-            if (_wallAnchorMaterial != null)
+            foreach (var mat in _wallAnchorMaterials.Values)
             {
-                UnityEngine.Object.Destroy(_wallAnchorMaterial);
-                _wallAnchorMaterial = null;
+                if (mat != null)
+                    UnityEngine.Object.Destroy(mat);
             }
+            _wallAnchorMaterials.Clear();
+            _parsedColors.Clear();
         }
 
         public static void HandleWallAnchorInteract(ulong targetPeerId)
@@ -312,7 +312,7 @@ namespace SFM.Multiplayer.Leashes.Visuals
             var renderer = anchorGo.GetComponent<MeshRenderer>();
             if (renderer != null)
             {
-                var mat = EnsureWallAnchorMaterial(renderer.sharedMaterial);
+                var mat = EnsureWallAnchorMaterial(record.RopeColorHex, renderer.sharedMaterial);
                 if (mat != null)
                     renderer.sharedMaterial = mat;
             }
@@ -342,42 +342,45 @@ namespace SFM.Multiplayer.Leashes.Visuals
                 targetName);
         }
 
-        private static Material? EnsureWallAnchorMaterial(Material? fallbackSource)
+        private static Material? EnsureWallAnchorMaterial(string? colorHex, Material? fallbackSource)
         {
-            Color targetColor = ResolveConfiguredColor();
-            if (_wallAnchorMaterial == null)
-            {
-                Shader? shader = Shader.Find("Standard")
-                    ?? Shader.Find("Sprites/Default")
-                    ?? Shader.Find("Unlit/Color");
+            string key = string.IsNullOrWhiteSpace(colorHex) ? "#A8202A" : colorHex;
+            if (_wallAnchorMaterials.TryGetValue(key, out var existing) && existing != null)
+                return existing;
 
-                if (shader != null)
-                    _wallAnchorMaterial = new Material(shader);
-                else if (fallbackSource != null)
-                    _wallAnchorMaterial = new Material(fallbackSource);
+            Color targetColor = ParseRopeColor(key);
+            Material? mat = null;
+            Shader? shader = Shader.Find("Standard")
+                ?? Shader.Find("Sprites/Default")
+                ?? Shader.Find("Unlit/Color");
+
+            if (shader != null)
+                mat = new Material(shader);
+            else if (fallbackSource != null)
+                mat = new Material(fallbackSource);
+
+            if (mat != null)
+            {
+                mat.color = targetColor;
+                if (mat.HasProperty("_BaseColor"))
+                    mat.SetColor("_BaseColor", targetColor);
+                _wallAnchorMaterials[key] = mat;
             }
 
-            if (_wallAnchorMaterial != null)
-            {
-                _wallAnchorMaterial.color = targetColor;
-                if (_wallAnchorMaterial.HasProperty("_BaseColor"))
-                    _wallAnchorMaterial.SetColor("_BaseColor", targetColor);
-            }
-
-            return _wallAnchorMaterial;
+            return mat;
         }
 
-        private static Color ResolveConfiguredColor()
+        private static Color ParseRopeColor(string? hex)
         {
-            string hex = Plugin.ConfigService.Config.RopeColorHex ?? "#A8202A";
-            if (!string.Equals(hex, _cachedColorHex, StringComparison.Ordinal))
-            {
-                _cachedColorHex = hex;
-                if (!ColorUtility.TryParseHtmlString(hex, out _cachedColor))
-                    _cachedColor = new Color(0.66f, 0.12f, 0.16f, 1f);
-            }
+            string key = string.IsNullOrWhiteSpace(hex) ? "#A8202A" : hex;
+            if (_parsedColors.TryGetValue(key, out var cached))
+                return cached;
 
-            return _cachedColor;
+            if (!ColorUtility.TryParseHtmlString(key, out Color parsed))
+                parsed = DefaultRopeColor;
+
+            _parsedColors[key] = parsed;
+            return parsed;
         }
 
         private static bool TryResolveNeckWorldPosition(ulong targetPeerId, StageType localStage, out Vector3 worldPos)

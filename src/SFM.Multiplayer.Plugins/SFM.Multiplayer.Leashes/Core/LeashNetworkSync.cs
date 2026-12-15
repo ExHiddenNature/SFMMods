@@ -192,6 +192,9 @@ public sealed class LeashNetworkSync : IDisposable
         w.Write(record.WallNormal.y);
         w.Write(record.WallNormal.z);
         w.Write(record.Radius);
+        w.Write(record.RopeThickness);
+        w.Write(record.RopeSagAmount);
+        w.Write(record.RopeColorHex ?? "#A8202A");
         w.Write(record.Revision);
     }
 
@@ -206,6 +209,9 @@ public sealed class LeashNetworkSync : IDisposable
             WallPosition = new Vector3(r.ReadSingle(), r.ReadSingle(), r.ReadSingle()),
             WallNormal = new Vector3(r.ReadSingle(), r.ReadSingle(), r.ReadSingle()),
             Radius = r.ReadSingle(),
+            RopeThickness = r.ReadSingle(),
+            RopeSagAmount = r.ReadSingle(),
+            RopeColorHex = r.ReadString(),
             Revision = r.ReadUInt64(),
         };
     }

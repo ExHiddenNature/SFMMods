@@ -10,6 +10,7 @@ using ExposureUnnoticed2.Scripts.InGame;
 using SFM.Multiplayer.Networking;
 using SFM.Multiplayer.Networking.Serialization.Packets;
 using SFM.Multiplayer.Sync;
+using SFM.Multiplayer.UI;
 using UnityEngine;
 
 namespace SFM.Multiplayer.Api.Internal;
@@ -144,6 +145,11 @@ internal sealed class MultiplayerApiImpl : IMultiplayerApi
     public void OpenInteractMenu(IReadOnlyList<InteractMenuOption> options)
     {
         PlayerInteractionManager.OpenInteractMenu(options);
+    }
+
+    public IDisposable RegisterPluginTab(PluginTabRegistration registration)
+    {
+        return PluginTabRegistry.Register(registration);
     }
 
     internal void UnregisterChannel(PluginChannelImpl channel)

@@ -142,6 +142,32 @@ handle.Dispose();
 - When `LocalPlayer` approaches a remote puppet for which at least one registered provider returns an option, `SFM.Multiplayer` displays `<PlayerName> [F]` and opens the native `InteractMenuPanelView` when pressed.
 - Sister mods can also open the same native menu for custom world interactables (such as wall anchors) via `MultiplayerApi.Instance.OpenInteractMenu(options)`.
 
+### Hosted `Plugins` Sub-Tabs (API v3+)
+
+Instead of registering separate UniverseLib windows, hotkeys, and camera/input blockers, sister mods can mount their UI directly under **`F8` → `Plugins` → `<Title>`**:
+
+```csharp
+private IDisposable? _tabHandle;
+private MyPluginTab? _tabView;
+
+_tabHandle = MultiplayerApi.Instance.RegisterPluginTab(
+    new PluginTabRegistration("com.author.mymod", "My Mod", parent =>
+    {
+        _tabView = new MyPluginTab(parent);
+    })
+    {
+        OnRefresh = () => _tabView?.Refresh(),
+        OnUpdate = () => _tabView?.Update(),
+        Order = 0,
+    });
+
+// Dispose on plugin unload so the sub-tab and its UI are removed immediately:
+_tabHandle.Dispose();
+```
+
+- `SFM.Multiplayer` handles the `F8` toggle hotkey, cursor visibility/lock state, and camera/input blocking automatically while the menu is open.
+- When no sister mods are registered, the **Plugins** tab displays a `"No plugins installed."` placeholder.
+
 ---
 
 ## Example: Leash Mod Pattern

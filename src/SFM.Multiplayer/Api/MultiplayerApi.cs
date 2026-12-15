@@ -20,7 +20,7 @@ namespace SFM.Multiplayer.Api;
 /// </remarks>
 public static class MultiplayerApi
 {
-    public const int CurrentApiVersion = 2;
+    public const int CurrentApiVersion = 3;
 
     /// <summary>
     /// Singleton modding API instance. Safe to access during <c>BasePlugin.Load()</c>.
@@ -108,4 +108,10 @@ public interface IMultiplayerApi
     /// Opens the game's native <c>InteractMenuPanelView</c> populated with custom options.
     /// </summary>
     void OpenInteractMenu(IReadOnlyList<InteractMenuOption> options);
+
+    /// <summary>
+    /// Registers a sub-tab UI inside <c>SFM.Multiplayer</c>'s <c>Plugins</c> tab.
+    /// Dispose the returned handle (e.g. in <c>BasePlugin.Unload()</c>) to remove the tab immediately.
+    /// </summary>
+    IDisposable RegisterPluginTab(PluginTabRegistration registration);
 }

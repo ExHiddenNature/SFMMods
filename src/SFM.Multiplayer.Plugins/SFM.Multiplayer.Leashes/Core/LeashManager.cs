@@ -195,9 +195,15 @@ public sealed class LeashManager : IDisposable
         }
 
         ulong nextRev = NextRevisionFor(targetPeerId);
-        float radius = _leashesByTarget.TryGetValue(targetPeerId, out var existing)
-            ? existing.Radius
-            : Plugin.ConfigService.Config.DefaultLeashRadius;
+        bool hasExisting = _leashesByTarget.TryGetValue(targetPeerId, out var existing) && existing != null;
+        var cfg = Plugin.ConfigService.Config;
+
+        float radius = hasExisting ? existing!.Radius : cfg.DefaultLeashRadius;
+        float thickness = hasExisting ? existing!.RopeThickness : cfg.RopeThickness;
+        float sag = hasExisting ? existing!.RopeSagAmount : cfg.RopeSagAmount;
+        string colorHex = hasExisting && !string.IsNullOrWhiteSpace(existing!.RopeColorHex)
+            ? existing.RopeColorHex
+            : (string.IsNullOrWhiteSpace(cfg.RopeColorHex) ? "#A8202A" : cfg.RopeColorHex);
 
         var record = new LeashRecord
         {
@@ -208,6 +214,9 @@ public sealed class LeashManager : IDisposable
             WallPosition = Vector3.zero,
             WallNormal = Vector3.up,
             Radius = radius,
+            RopeThickness = thickness,
+            RopeSagAmount = sag,
+            RopeColorHex = colorHex,
             Revision = nextRev,
         };
 
@@ -256,6 +265,9 @@ public sealed class LeashManager : IDisposable
             WallPosition = wallPos,
             WallNormal = wallNormal,
             Radius = existing.Radius,
+            RopeThickness = existing.RopeThickness,
+            RopeSagAmount = existing.RopeSagAmount,
+            RopeColorHex = existing.RopeColorHex,
             Revision = NextRevisionFor(targetPeerId),
         };
 

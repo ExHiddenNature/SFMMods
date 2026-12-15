@@ -13,7 +13,7 @@ namespace SFM.Multiplayer.UI;
 public class MultiplayerPanel : PanelBase
 {
 	public override string Name => "Secret Flasher Manaka Multiplayer";
-	public override int MinWidth => 390;
+	public override int MinWidth => 460;
 	public override int MinHeight => 520;
 	public override Vector2 DefaultAnchorMin => new(0.5f, 0.5f);
 	public override Vector2 DefaultAnchorMax => new(0.5f, 0.5f);
@@ -25,6 +25,7 @@ public class MultiplayerPanel : PanelBase
 		Connect,
 		Backpack,
 		Bans,
+		Plugins,
 		Debug,
 		Settings
 	}
@@ -36,12 +37,14 @@ public class MultiplayerPanel : PanelBase
 	private ButtonRef _connectTabBtn = null!;
 	private ButtonRef _backpackTabBtn = null!;
 	private ButtonRef _bansTabBtn = null!;
+	private ButtonRef _pluginsTabBtn = null!;
 	private ButtonRef _debugTabBtn = null!;
 	private ButtonRef _settingsTabBtn = null!;
 
 	private ConnectTab _connectTab = null!;
 	private BackpackTab _backpackTab = null!;
 	private BansTab _bansTab = null!;
+	private PluginsTab _pluginsTab = null!;
 	private DebugTab _debugTab = null!;
 	private SettingsTab _settingsTab = null!;
 
@@ -150,6 +153,10 @@ public class MultiplayerPanel : PanelBase
 		UIFactory.SetLayoutElement(_bansTabBtn.Component.gameObject, minHeight: 28, flexibleWidth: 1);
 		_bansTabBtn.OnClick += () => SwitchTab(TabType.Bans);
 
+		_pluginsTabBtn = UIFactory.CreateButton(tabBar, "Tab_Plugins", "Plugins", UIHelpers.ButtonNormalColor);
+		UIFactory.SetLayoutElement(_pluginsTabBtn.Component.gameObject, minHeight: 28, flexibleWidth: 1);
+		_pluginsTabBtn.OnClick += () => SwitchTab(TabType.Plugins);
+
 		_debugTabBtn = UIFactory.CreateButton(tabBar, "Tab_Debug", "Debug", UIHelpers.ButtonNormalColor);
 		UIFactory.SetLayoutElement(_debugTabBtn.Component.gameObject, minHeight: 28, flexibleWidth: 1);
 		_debugTabBtn.OnClick += () => SwitchTab(TabType.Debug);
@@ -166,6 +173,7 @@ public class MultiplayerPanel : PanelBase
 		_connectTab = new ConnectTab(tabContentContainer);
 		_backpackTab = new BackpackTab(tabContentContainer);
 		_bansTab = new BansTab(tabContentContainer);
+		_pluginsTab = new PluginsTab(tabContentContainer);
 		_debugTab = new DebugTab(tabContentContainer);
 		_settingsTab = new SettingsTab(tabContentContainer);
 
@@ -179,12 +187,14 @@ public class MultiplayerPanel : PanelBase
 		_connectTab.Root.SetActive(tab == TabType.Connect);
 		_backpackTab.Root.SetActive(tab == TabType.Backpack);
 		_bansTab.Root.SetActive(tab == TabType.Bans);
+		_pluginsTab.Root.SetActive(tab == TabType.Plugins);
 		_debugTab.Root.SetActive(tab == TabType.Debug);
 		_settingsTab.Root.SetActive(tab == TabType.Settings);
 
 		UIHelpers.SetButtonState(_connectTabBtn, tab == TabType.Connect);
 		UIHelpers.SetButtonState(_backpackTabBtn, tab == TabType.Backpack);
 		UIHelpers.SetButtonState(_bansTabBtn, tab == TabType.Bans);
+		UIHelpers.SetButtonState(_pluginsTabBtn, tab == TabType.Plugins);
 		UIHelpers.SetButtonState(_debugTabBtn, tab == TabType.Debug);
 		UIHelpers.SetButtonState(_settingsTabBtn, tab == TabType.Settings);
 
@@ -199,6 +209,8 @@ public class MultiplayerPanel : PanelBase
 			_backpackTab?.Refresh();
 		else if (_currentTab == TabType.Bans)
 			_bansTab?.Refresh();
+		else if (_currentTab == TabType.Plugins)
+			_pluginsTab?.Refresh();
 		else if (_currentTab == TabType.Debug)
 			_debugTab?.Refresh();
 	}
@@ -211,6 +223,8 @@ public class MultiplayerPanel : PanelBase
 			_backpackTab?.Update();
 		else if (_currentTab == TabType.Bans)
 			_bansTab?.Update();
+		else if (_currentTab == TabType.Plugins)
+			_pluginsTab?.Update();
 		else if (_currentTab == TabType.Debug)
 			_debugTab?.Update();
 		else if (_currentTab == TabType.Settings)
