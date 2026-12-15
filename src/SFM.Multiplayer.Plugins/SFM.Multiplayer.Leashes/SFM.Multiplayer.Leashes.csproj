@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+	<PropertyGroup>
+		<Product>SFM Multiplayer Leashes</Product>
+		<Description>Multiplayer player leashing sister mod for SFM.Multiplayer.</Description>
+
+		<IsPluginWithUI>true</IsPluginWithUI>
+		<DisableTransitiveProjectReferences>true</DisableTransitiveProjectReferences>
+		<NoWarn>$(NoWarn);ULib004</NoWarn>
+	</PropertyGroup>
+
+	<ItemGroup>
+		<ProjectReference Include="..\..\SFM.Multiplayer\SFM.Multiplayer.csproj">
+			<Private>false</Private>
+			<ReferenceOutputAssembly>true</ReferenceOutputAssembly>
+			<ExcludeAssets>analyzers</ExcludeAssets>
+		</ProjectReference>
+	</ItemGroup>
+</Project>

@@ -4,5 +4,6 @@
 	<Project Path="src/SFM.CustomMissionsManager/SFM.CustomMissionsManager.csproj" />
 	<Project Path="src/SFM.Multiplayer/SFM.Multiplayer.csproj" />
 	<Project Path="src/SFM.Multiplayer.Plugins/SFM.Multiplayer.Test/SFM.Multiplayer.Test.csproj" />
+	<Project Path="src/SFM.Multiplayer.Plugins/SFM.Multiplayer.Leashes/SFM.Multiplayer.Leashes.csproj" />
 	<Project Path="ThirdParty/UniverseLib/src/UniverseLib.csproj" />
 </Solution>

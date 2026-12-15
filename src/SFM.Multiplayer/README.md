@@ -46,6 +46,5 @@ I will try to address the remaining issues over time, though there are no guaran
 - Futanari pill does not work
 - NPC doorbells can break when someone gets caught
 - Visual particles are not synchronized
-- A proper leashes mod is in the works (similar to the sample in [API](./API.md))
 
 Almost everything else—elevators, NPCs, toilet doors, washing machines, body customization, clothing, and shared objects—should work as expected.

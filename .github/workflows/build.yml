@@ -22,6 +22,8 @@ jobs:
             path: src/SFM.CustomMissionsManager/SFM.CustomMissionsManager.csproj
           - name: SFM.Multiplayer
             path: src/SFM.Multiplayer/SFM.Multiplayer.csproj
+          - name: SFM.Multiplayer.Leashes
+            path: src/SFM.Multiplayer.Plugins/SFM.Multiplayer.Leashes/SFM.Multiplayer.Leashes.csproj
           - name: SFM.WindowResize
             path: src/SFM.WindowResize/SFM.WindowResize.csproj
 
@@ -52,8 +54,8 @@ jobs:
       - name: Prepare build artifacts
         shell: pwsh
         run: |
-          $modName = "${{ matrix.project.name }}"
-          $binDir = "src/$modName/bin/Release"
+          $projectDir = Split-Path -Parent "${{ matrix.project.path }}"
+          $binDir = Join-Path $projectDir "bin/Release"
           $distDir = "dist"
 
           New-Item -ItemType Directory -Path $distDir -Force | Out-Null
